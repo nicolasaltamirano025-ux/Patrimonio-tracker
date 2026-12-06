@@ -79,6 +79,9 @@
   #login-screen .card{width:100%;max-width:360px;}
   canvas{width:100%;display:block;}
   .empty-state{text-align:center;padding:24px 8px;color:var(--muted);font-size:13px;}
+  .uso-bar{position:relative;height:8px;background:var(--surface-2);border-radius:999px;margin-top:10px;}
+  .uso-fill{height:100%;border-radius:999px;}
+  .uso-mark{position:absolute;top:-3px;bottom:-3px;width:2px;background:var(--text);opacity:.55;}
 </style>
 </head>
 <body>
@@ -733,11 +736,76 @@ function renderRendimientos() {
   list.querySelectorAll('[data-action="log-interest"]').forEach(b => b.addEventListener('click', () => openInterestLogForm(b.dataset.id)));
 }
 
+/* ========================= USO DE LÍNEA DE CRÉDITO ======================
+   El límite total se captura a mano (casi nunca cambia); lo usado es el monto
+   de la deuda. Referencia de buró: arriba de 30% de uso ya pesa en tu score.
+   Misma lógica en netlify/functions/daily-alerts.js (alerta al pasar 30%).
+   ====================================================================== */
+const UMBRAL_USO = 0.30;
+
+function usoCredito(deuda) {
+  const limite = deuda.limiteCredito;
+  if (!limite || limite <= 0 || deuda.montoPendiente || deuda.montoTotal == null) return null;
+  const usado = deuda.montoTotal;
+  return { limite, usado, pct: usado / limite, disponible: Math.max(0, limite - usado), margen30: limite * UMBRAL_USO - usado };
+}
+
+function colorUso(pct) {
+  return pct <= 0.30 ? 'var(--green)' : pct <= 0.50 ? 'var(--gold)' : 'var(--red)';
+}
+
+function barraUsoHtml(pct) {
+  return `<div class="uso-bar"><div class="uso-fill" style="width:${Math.min(100, pct * 100).toFixed(1)}%;background:${colorUso(pct)};"></div><div class="uso-mark" style="left:${UMBRAL_USO * 100}%;" title="30%"></div></div>`;
+}
+
+function margen30Html(margen30, pct) {
+  return margen30 >= 0
+    ? `<p style="font-size:12px;margin-top:6px;color:var(--green);">Te quedan ${fmtMoney(margen30)} antes de pasar el 30%</p>`
+    : `<p style="font-size:12px;margin-top:6px;color:${colorUso(pct)};">Ya pasaste el 30% por ${fmtMoney(-margen30)}</p>`;
+}
+
+function resumenUsoHtml(deudasArr) {
+  const conLimite = deudasArr.map(usoCredito).filter(Boolean);
+  if (!conLimite.length) {
+    return '<p class="muted" style="font-size:12px;">Captura el límite de crédito de cada tarjeta (botón Editar) para ver cuánto de tu crédito estás usando.</p>';
+  }
+  const usado = conLimite.reduce((s, u) => s + u.usado, 0);
+  const limite = conLimite.reduce((s, u) => s + u.limite, 0);
+  const pct = usado / limite;
+  const sinLimite = deudasArr.length - conLimite.length;
+  return `
+    <div class="row">
+      <span class="muted" style="font-size:12px;">USO TOTAL DE TUS TARJETAS</span>
+      <b style="color:${colorUso(pct)};">${(pct * 100).toFixed(1)}%</b>
+    </div>
+    ${barraUsoHtml(pct)}
+    <div class="row" style="font-size:12px;color:var(--muted);margin-top:6px;">
+      <span>${fmtMoney(usado)} de ${fmtMoney(limite)}</span>
+      <span>Disponible ${fmtMoney(Math.max(0, limite - usado))}</span>
+    </div>
+    ${margen30Html(limite * UMBRAL_USO - usado, pct)}
+    ${sinLimite ? `<p class="muted" style="font-size:11px;margin-top:4px;">No incluye ${sinLimite} deuda(s) sin límite capturado o con monto pendiente.</p>` : ''}
+  `;
+}
+
 function renderDeudas() {
   const list = document.getElementById('deudas-list');
-  const entries = Object.entries(state.deudas);
+  // Las que tienen límite capturado van primero, de menor a mayor uso (las de más
+  // margen arriba, para ver rápido cuál conviene usar); las demás después.
+  const entries = Object.entries(state.deudas).sort(([, a], [, b]) => {
+    const ua = usoCredito(a), ub = usoCredito(b);
+    if (ua && ub) return ua.pct - ub.pct;
+    if (ua) return -1;
+    if (ub) return 1;
+    return 0;
+  });
   list.innerHTML = '';
   if (!entries.length) { list.innerHTML = '<div class="empty-state">Sin deudas registradas</div>'; return; }
+
+  const resumen = document.createElement('div');
+  resumen.className = 'card';
+  resumen.innerHTML = resumenUsoHtml(entries.map(([, d]) => d));
+  list.appendChild(resumen);
 
   let sumaPagos = 0, algunoSinPago = false;
 
@@ -752,6 +820,20 @@ function renderDeudas() {
       const cuenta = state.rendimientos[deuda.cuentaRendimientoVinculadaId];
       linkHtml = `<div class="link-badge">🔗 Pago mensual sale de la cuenta de rendimiento ${cuenta ? cuenta.nombre : deuda.cuentaRendimientoVinculadaId}</div>`;
     }
+    const uso = usoCredito(deuda);
+    let usoHtml = '';
+    if (uso) {
+      usoHtml = `
+        ${barraUsoHtml(uso.pct)}
+        <div class="row" style="font-size:12px;color:var(--muted);margin-top:6px;">
+          <span>Usado <b style="color:${colorUso(uso.pct)};">${(uso.pct * 100).toFixed(1)}%</b> de ${fmtMoney(uso.limite)}</span>
+          <span>Disponible ${fmtMoney(uso.disponible)}</span>
+        </div>
+        ${margen30Html(uso.margen30, uso.pct)}
+      `;
+    } else if (deuda.limiteCredito) {
+      usoHtml = `<p class="muted" style="font-size:12px;margin-top:6px;">Límite ${fmtMoney(deuda.limiteCredito)} · el uso no se puede calcular mientras el monto siga pendiente.</p>`;
+    }
     card.innerHTML = `
       <div class="row">
         <div>
@@ -762,6 +844,7 @@ function renderDeudas() {
           <div class="amount sm red">${deuda.montoPendiente ? 'Pendiente' : fmtMoney(deuda.montoTotal)}</div>
         </div>
       </div>
+      ${usoHtml}
       <div class="row" style="font-size:12px;color:var(--muted);margin-top:6px;">
         <span>Pago mensual: ${deuda.pagoMensualPendiente || deuda.pagoMensual == null ? 'no definido' : fmtMoney(deuda.pagoMensual)}</span>
         ${deuda.diaCorte ? `<span>Corte: día ${deuda.diaCorte}</span>` : ''}
@@ -1162,6 +1245,7 @@ function openDeudaForm(id) {
   const modal = renderModal(isEdit ? `Editar ${deuda.institucion}` : 'Nueva deuda', `
     <div class="field"><label>Institución</label><input id="f-institucion" value="${deuda?.institucion || ''}" /></div>
     <div class="field"><label>Monto total</label><input id="f-monto" type="number" step="0.01" value="${deuda && !deuda.montoPendiente ? deuda.montoTotal : ''}" placeholder="Déjalo vacío si es pendiente de confirmar" /></div>
+    <div class="field"><label>Límite de crédito (opcional)</label><input id="f-limite" type="number" step="0.01" min="0" value="${deuda?.limiteCredito ?? ''}" placeholder="El límite total de la tarjeta, ej. 20000" /></div>
     <div class="field"><label>Pago mensual</label><input id="f-pago" type="number" step="0.01" value="${deuda && !deuda.pagoMensualPendiente && deuda.pagoMensual != null ? deuda.pagoMensual : ''}" placeholder="Déjalo vacío si no está definido" /></div>
     <div class="field"><label>Día de corte (opcional)</label><input id="f-corte" type="number" min="1" max="31" value="${deuda?.diaCorte ?? ''}" /></div>
     <div class="field"><label>Día de vencimiento (opcional)</label><input id="f-venc" type="number" min="1" max="31" value="${deuda?.diaVencimiento ?? ''}" /></div>
@@ -1176,10 +1260,12 @@ function openDeudaForm(id) {
     if (!institucion) { toast('Falta el nombre de la institución'); return; }
     const montoRaw = modal.querySelector('#f-monto').value;
     const pagoRaw = modal.querySelector('#f-pago').value;
+    const limiteRaw = modal.querySelector('#f-limite').value;
     const payload = {
       institucion,
       montoTotal: montoRaw === '' ? null : parseFloat(montoRaw),
       montoPendiente: montoRaw === '',
+      limiteCredito: limiteRaw === '' || parseFloat(limiteRaw) <= 0 ? null : parseFloat(limiteRaw),
       pagoMensual: pagoRaw === '' ? null : parseFloat(pagoRaw),
       pagoMensualPendiente: pagoRaw === '',
       diaCorte: modal.querySelector('#f-corte').value ? parseInt(modal.querySelector('#f-corte').value, 10) : null,

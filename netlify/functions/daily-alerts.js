@@ -44,6 +44,9 @@ function addDaysISO(dateISO, n) {
 // Cada usuario tiene su propio árbol de datos bajo patrimonio/{uid}/...
 function uRoot(uid, path) { return 'patrimonio/' + uid + (path ? '/' + path : ''); }
 
+// Uso de línea de crédito arriba del cual se avisa (referencia de buró). Igual que UMBRAL_USO en index.html.
+const UMBRAL_USO = 0.30;
+
 function movingAverage(historialInteres, windowDays = 7) {
   const entries = Object.values(historialInteres || {})
     .filter((e) => typeof e.monto === 'number')
@@ -128,6 +131,16 @@ function buildTopeAlert(cuenta, id, proj) {
 function buildTopeReachedAlert(cuenta, id, monto) {
   const html = `<h2>${cuenta.nombre} ya llegó a ${fmtMoney(monto)}</h2><p>El saldo actual ya alcanzó el tope que configuraste para esta cuenta.</p>`;
   return { key: `tope_alcanzado_${id}`, subject: `Patrimonio Tracker — ${cuenta.nombre} llegó a su tope`, html };
+}
+
+function buildUsoAltoAlert(deuda, id, pct) {
+  const exceso = deuda.montoTotal - deuda.limiteCredito * UMBRAL_USO;
+  const html = `
+    <h2>${deuda.institucion} pasó el 30% de su límite</h2>
+    <p>Uso actual: <b>${(pct * 100).toFixed(1)}%</b> — ${fmtMoney(deuda.montoTotal)} de ${fmtMoney(deuda.limiteCredito)}.</p>
+    <p>Para volver a 30% necesitas bajarla ${fmtMoney(exceso)}. Arriba de 30% de uso ya pesa en tu historial de buró.</p>
+  `;
+  return { key: `uso30_${id}`, subject: `Patrimonio Tracker — ${deuda.institucion} pasó el 30% de su límite`, html };
 }
 
 function buildActionReminderEmail(cuenta, id) {
@@ -292,6 +305,20 @@ async function processUser(app, db, uid, today, dayOfMonth) {
     if (deuda.diaNotificacion === dayOfMonth) alerts.push(buildDebtAlert(deuda));
   }
 
+  // Uso de línea: avisa UNA vez cuando una tarjeta cruza el 30%; la marca se
+  // limpia cuando vuelve a 30% o menos, para avisar de nuevo si lo vuelve a cruzar.
+  for (const [id, deuda] of Object.entries(deudas)) {
+    const limite = deuda.limiteCredito;
+    if (!limite || limite <= 0 || deuda.montoPendiente || deuda.montoTotal == null) continue;
+    const pct = deuda.montoTotal / limite;
+    if (pct > UMBRAL_USO && !deuda.usoAlto30Notificado) {
+      // La marca se guarda hasta que el correo sale bien (afterSend), así un fallo de envío se reintenta mañana.
+      alerts.push({ ...buildUsoAltoAlert(deuda, id, pct), afterSend: { [uRoot(uid, `deudas/${id}/usoAlto30Notificado`)]: true } });
+    } else if (pct <= UMBRAL_USO && deuda.usoAlto30Notificado) {
+      topeUpdates[uRoot(uid, `deudas/${id}/usoAlto30Notificado`)] = null;
+    }
+  }
+
   const revolut = rendimientos.revolut;
   if (revolut) {
     const proj = revolutAlertDate(revolut);
@@ -341,10 +368,12 @@ async function processUser(app, db, uid, today, dayOfMonth) {
 
   let sent = 0;
   for (const alert of alerts) {
-    if (sentToday[alert.key]) continue; // ya se envió hoy, evita duplicados si la función corre más de una vez
-    await sendEmail({ to: email, subject: alert.subject, html: alert.html });
-    await logRef.child(alert.key).set(true);
-    sent += 1;
+    if (!sentToday[alert.key]) { // ya se envió hoy: evita duplicados si la función corre más de una vez
+      await sendEmail({ to: email, subject: alert.subject, html: alert.html });
+      await logRef.child(alert.key).set(true);
+      sent += 1;
+    }
+    if (alert.afterSend) await db.ref().update(alert.afterSend);
   }
 
   return { evaluated: alerts.length, sent };

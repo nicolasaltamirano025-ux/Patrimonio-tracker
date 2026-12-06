@@ -121,6 +121,8 @@ patrimonio/
       {id}/
         institucion, montoTotal, montoPendiente, pagoMensual, pagoMensualPendiente,
         diaCorte, diaVencimiento, diaNotificacion, cuentaRendimientoVinculadaId, notas
+        limiteCredito                   # opcional: límite total de la tarjeta, para la barra de uso
+        usoAlto30Notificado             # interno: ya se avisó que pasó el 30% (se limpia al bajar)
     movimientos/       # historial combinado, editable/eliminable
     snapshots/          # {fecha, totalRendimientos, totalDeudas, patrimonioNeto} — uno por día, alimenta la gráfica y la tendencia
     ganancias/          # { acumulado, resetTs, historial: {fecha: gananciaDelDia} } — reiniciable por el usuario
@@ -160,6 +162,14 @@ La tarjeta "Ganancia acumulada" arranca en $0 desde que se creó, y sube sola un
 
 ## Cuenta sin interés compuesto (tipo "no_compuesto")
 Para cuentas como Finsus, donde el rendimiento no se queda ahí: tú lo retiras y lo metes a otra cuenta. Al crearla, elige el tipo "Sin interés compuesto" y la cuenta destino. Su propio saldo nunca crece — lo que genera cada día se deposita automáticamente en la cuenta destino (tanto en el crecimiento diario real como en las proyecciones a 30/90/365 días y en la alerta de tope). La tarjeta de origen muestra a dónde se va su rendimiento; la de destino muestra de dónde lo recibe.
+
+## Uso de línea de crédito
+En cada deuda puedes capturar su **límite de crédito** (opcional, en Editar). Con eso, la tarjeta muestra una barra de cuánto de la línea estás usando (`deuda / límite`), con una marca en 30% — la referencia de buró arriba de la cual el uso ya pesa en tu historial:
+- Verde hasta 30%, amarillo de 30% a 50%, rojo arriba de 50%.
+- Cuánto tienes disponible y cuánto puedes gastar antes de pasar el 30% (o por cuánto ya lo pasaste).
+- Las tarjetas con límite capturado aparecen primero, de menor a mayor uso, para ver rápido cuál conviene usar. Las que no tienen límite (o tienen monto pendiente, como Claro) van al final y no cuentan en el uso total.
+- Arriba de la sección, el **uso total** de todas tus tarjetas (suma de deudas entre suma de límites), que el buró también considera.
+- La función diaria te manda un correo **una sola vez** cuando una tarjeta cruza el 30%; si baja a 30% o menos y luego vuelve a subir, te avisa de nuevo.
 
 ## Recordatorio mensual de acción
 Cualquier cuenta de rendimiento puede tener un recordatorio mensual de "hay que hacer algo aquí" (ej. "mover el rendimiento de Finsus a Klar"), con su propio día del mes y nota libre — se configura en el mismo formulario que el tope. Llega por correo ese día, igual que las alertas de deuda.
