@@ -128,6 +128,10 @@ patrimonio/
     ganancias/          # { acumulado, resetTs, historial: {fecha: gananciaDelDia} } — reiniciable por el usuario
     crecimiento/        # { ultimaFechaAplicada } — guardia interna, evita crecer los saldos dos veces el mismo día
     alertsLog/{fecha}/{clave}: true   # evita reenviar la misma alerta el mismo día
+    gastos/
+      {id}/ { fecha, monto, deudaId|null, categoria, descripcion, ts, origen: "manual"|"asistente" }
+    categorias: ["Comida", "Súper", ...]   # editable desde la app; si no existe se usa la lista por defecto
+    asistenteUso/{YYYY-MM}/ { llamadas, inputTokens, outputTokens, costoUSD }   # lo escribe la función del asistente
 ```
 
 
@@ -170,6 +174,27 @@ En cada deuda puedes capturar su **límite de crédito** (opcional, en Editar). 
 - Las tarjetas con límite capturado aparecen primero, de menor a mayor uso, para ver rápido cuál conviene usar. Las que no tienen límite (o tienen monto pendiente, como Claro) van al final y no cuentan en el uso total.
 - Arriba de la sección, el **uso total** de todas tus tarjetas (suma de deudas entre suma de límites), que el buró también considera.
 - La función diaria te manda un correo **una sola vez** cuando una tarjeta cruza el 30%; si baja a 30% o menos y luego vuelve a subir, te avisa de nuevo.
+
+## Gastos por tarjeta
+Pestaña **Gastos**: registra cada gasto con monto, en qué fue, categoría, tarjeta y fecha.
+- Si eliges una tarjeta, el monto **se suma a lo que debes en ella** (y a su barra de uso). Editar el gasto (monto o tarjeta) o borrarlo ajusta la deuda de vuelta. "Sin tarjeta" (efectivo/débito) no toca ninguna deuda. Las deudas con monto pendiente no aparecen como opción.
+- Cada ajuste queda en el Historial.
+- Resumen por mes (con ‹ ›): total, comparación contra el mes anterior (en el mes en curso, contra los mismos días del mes pasado), y barras por categoría y por tarjeta.
+- Las categorías se editan con el botón **Categorías**; renombrar una actualiza los gastos que ya la usan.
+- El día 1 de cada mes llega un correo con los gastos del mes anterior por categoría y tarjeta (si hubo gastos), más un análisis breve con IA si el asistente está activado.
+
+## Asistente con IA (Claude)
+En la pestaña Gastos. Le puedes:
+- **Escribir** un gasto: "gasté 350 en el súper con la Nu y 120 de Uber con BBVA".
+- **Mandar la foto** de un ticket o comprobante (la app la reduce antes de subirla).
+- **Preguntar**: "¿en qué se me está yendo el dinero?", "¿cuánto llevo este mes vs el pasado?", "¿qué tarjeta me conviene usar?" (considera tu uso de línea y el 30%). Recuerda la conversación para preguntas de seguimiento hasta que pulses Limpiar.
+- **Analizar** un mes con el botón 🤖 Analizar del resumen.
+
+El asistente **solo propone** los gastos: aparecen editables y tú los confirmas antes de que se guarden y se sumen a las tarjetas.
+
+Cómo funciona: `netlify/functions/asistente.js` (en `/api/asistente`) verifica tu sesión de Firebase, lee tus tarjetas, categorías y gastos (resumen de 12 meses + detalle de los últimos 90 días), y llama a la API de Claude con salida JSON validada por esquema. Responde en streaming para no chocar con el límite de ~10 s de las funciones normales de Netlify (las de streaming pueden durar hasta 60 s). Usa `claude-opus-5-5` con esfuerzo bajo y con *fallbacks* del servidor activados (si el modelo rechaza una solicitud por política, la API la reintenta sola con el modelo de respaldo). Para cambiar de modelo sin tocar código, define `ASISTENTE_MODEL` en Netlify (ej. `claude-haiku-5-5`, mucho más barato).
+
+**Activarlo:** crea una API key en [platform.claude.com](https://platform.claude.com) → API keys y guárdala en Netlify → Site configuration → Environment variables como `ANTHROPIC_API_KEY`, luego vuelve a desplegar. Sin la key, la app funciona igual y el asistente solo avisa que no está activado. Arriba del asistente se ve cuántas consultas llevas en el mes y su costo estimado en dólares.
 
 ## Recordatorio mensual de acción
 Cualquier cuenta de rendimiento puede tener un recordatorio mensual de "hay que hacer algo aquí" (ej. "mover el rendimiento de Finsus a Klar"), con su propio día del mes y nota libre — se configura en el mismo formulario que el tope. Llega por correo ese día, igual que las alertas de deuda.

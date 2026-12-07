@@ -5,6 +5,7 @@
   "description": "Dashboard de patrimonio neto (rendimientos + deudas) con alertas por correo",
   "type": "module",
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.17.0",
     "firebase-admin": "^12.6.0"
   }
 }

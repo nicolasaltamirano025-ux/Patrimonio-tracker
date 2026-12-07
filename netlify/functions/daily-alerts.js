@@ -12,8 +12,13 @@
 //   FIREBASE_DB_URL               e.g. https://xxx-default-rtdb.firebaseio.com
 //   RESEND_API_KEY                Resend API key
 //   ALERT_FROM_EMAIL              e.g. alerts@yourdomain.com (verified in Resend)
+//   ANTHROPIC_API_KEY             (opcional) agrega un análisis con IA al resumen mensual de gastos
+//
+// (6) El día 1 de cada mes, resumen de gastos del mes anterior por categoría y tarjeta.
 
 import admin from 'firebase-admin';
+import { resumenMes, mesAnterior, nombreMes, mesDe, fmtMXN, contextoGastos } from '../lib/gastos.js';
+import { llamarClaude } from '../lib/claude.js';
 
 function initAdmin() {
   if (admin.apps.length) return admin.app();
@@ -99,6 +104,60 @@ function buildSummaryEmail(rendimientos, deudas) {
     ${pendientes.length ? `<p><i>No incluido (monto pendiente de confirmar): ${pendientes.join(', ')}</i></p>` : ''}
   `;
   return { key: 'resumen_mensual', subject: 'Patrimonio Tracker — Resumen mensual', html };
+}
+
+// Resumen de gastos del mes anterior. El análisis con IA es opcional: si no hay
+// ANTHROPIC_API_KEY o la llamada falla/tarda, el correo sale igual sin ese párrafo.
+const ANALISIS_SCHEMA = {
+  type: 'object',
+  properties: { analisis: { type: 'string' } },
+  required: ['analisis'],
+  additionalProperties: false,
+};
+
+async function analisisMensualIA(gastos, deudas, mes, hoy) {
+  if (!process.env.ANTHROPIC_API_KEY) return null;
+  try {
+    const { data } = await llamarClaude({
+      system: `Eres el asistente de finanzas personales de una app en México (montos en MXN). Escribe en español de México, tono cercano y directo, texto plano sin markdown. Usa solo los datos dados; no inventes cifras.\n\n${contextoGastos(gastos, deudas, hoy, { diasDetalle: 45, maxDetalle: 250 })}`,
+      messages: [{ role: 'user', content: `Escribe un análisis breve (máximo 120 palabras) de mis gastos de ${nombreMes(mes)} (${mes}): en qué se fue la mayor parte del dinero, qué cambió contra el mes anterior, y 1 o 2 sugerencias concretas para el mes que empieza.` }],
+      schema: ANALISIS_SCHEMA,
+      maxTokens: 3000,
+      effort: 'low',
+      timeoutMs: 15000,
+    });
+    return data.analisis || null;
+  } catch (err) {
+    console.error('analisisMensualIA:', err.message);
+    return null;
+  }
+}
+
+function filasHtml(pares, total) {
+  return pares.map(([nombre, monto]) =>
+    `<tr><td style="padding:2px 12px 2px 0;">${nombre}</td><td style="text-align:right;padding:2px 12px 2px 0;">${fmtMXN(monto)}</td><td style="text-align:right;color:#666;">${total > 0 ? Math.round(monto / total * 100) : 0}%</td></tr>`
+  ).join('');
+}
+
+function buildGastosMensualEmail(gastos, deudas, mes, analisis) {
+  const r = resumenMes(gastos, mes, deudas);
+  const previo = resumenMes(gastos, mesAnterior(mes), deudas);
+  let comparacion = '';
+  if (previo.total > 0) {
+    const delta = (r.total - previo.total) / previo.total * 100;
+    comparacion = `<p>${delta >= 0 ? '▲' : '▼'} ${Math.abs(delta).toFixed(1)}% vs ${nombreMes(previo.mes)} (${fmtMXN(previo.total)})</p>`;
+  }
+  const html = `
+    <h2>Tus gastos de ${nombreMes(mes)}</h2>
+    <p><b>Total:</b> ${fmtMXN(r.total)} en ${r.count} gasto${r.count === 1 ? '' : 's'}</p>
+    ${comparacion}
+    <h3>Por categoría</h3>
+    <table>${filasHtml(r.porCategoria, r.total)}</table>
+    <h3>Por tarjeta</h3>
+    <table>${filasHtml(r.porTarjeta, r.total)}</table>
+    ${analisis ? `<h3>Análisis</h3><p>${analisis.replace(/[<>&]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;' })[c]).replace(/\n/g, '<br>')}</p>` : ''}
+  `;
+  return { key: `gastos_mensual_${mes}`, subject: `Patrimonio Tracker — Tus gastos de ${nombreMes(mes)}`, html };
 }
 
 function buildDebtAlert(deuda) {
@@ -300,6 +359,18 @@ async function processUser(app, db, uid, today, dayOfMonth) {
   const topeUpdates = {};
 
   if (dayOfMonth === 7) alerts.push(buildSummaryEmail(rendimientos, deudas));
+
+  if (dayOfMonth === 1) {
+    const mes = mesAnterior(mesDe(today));
+    const logSnap = await db.ref(uRoot(uid, `alertsLog/${today}/gastos_mensual_${mes}`)).once('value');
+    if (!logSnap.val()) { // evita pagar otra vez el análisis si la función corre dos veces el mismo día
+      const gastos = (await db.ref(uRoot(uid, 'gastos')).once('value')).val() || {};
+      if (resumenMes(gastos, mes, deudas).count) {
+        const analisis = await analisisMensualIA(gastos, deudas, mes, today);
+        alerts.push(buildGastosMensualEmail(gastos, deudas, mes, analisis));
+      }
+    }
+  }
 
   for (const deuda of Object.values(deudas)) {
     if (deuda.diaNotificacion === dayOfMonth) alerts.push(buildDebtAlert(deuda));

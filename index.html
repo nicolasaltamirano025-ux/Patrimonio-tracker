@@ -82,6 +82,24 @@
   .uso-bar{position:relative;height:8px;background:var(--surface-2);border-radius:999px;margin-top:10px;}
   .uso-fill{height:100%;border-radius:999px;}
   .uso-mark{position:absolute;top:-3px;bottom:-3px;width:2px;background:var(--text);opacity:.55;}
+  .tab{font-size:12px;padding:9px 2px;}
+  .mes-nav{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;}
+  .mes-nav b{font-size:15px;text-transform:capitalize;}
+  .bar-row{margin-top:8px;font-size:13px;}
+  .bar-row .uso-bar{margin-top:4px;height:6px;}
+  .gasto-item{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:9px 0;border-bottom:1px solid var(--border);cursor:pointer;}
+  .gasto-item:last-child{border-bottom:none;}
+  .gasto-dia{font-size:11px;color:var(--muted);text-transform:uppercase;margin-top:12px;font-weight:600;}
+  .chat-msg{font-size:13px;line-height:1.45;padding:9px 11px;border-radius:12px;white-space:pre-wrap;}
+  .chat-msg.user{background:var(--surface-2);align-self:flex-end;max-width:85%;}
+  .chat-msg.bot{background:rgba(61,220,151,.08);border:1px solid rgba(61,220,151,.25);}
+  .chat-msg.error{background:rgba(255,107,107,.1);border:1px solid rgba(255,107,107,.3);}
+  .propuesta{border:1px solid var(--border);border-radius:12px;padding:10px;margin-top:8px;}
+  .propuesta .grid2{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:6px;}
+  .propuesta input,.propuesta select{padding:7px 8px;font-size:14px;}
+  .foto-preview{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted);margin-bottom:8px;}
+  .foto-preview img{width:44px;height:44px;object-fit:cover;border-radius:8px;}
+  .file-btn{display:inline-block;margin:0;color:var(--text);font-size:12px;}
 </style>
 </head>
 <body>
@@ -154,6 +172,7 @@
   <div class="tabs">
     <button class="tab active" data-tab="rendimientos">Rendimientos</button>
     <button class="tab" data-tab="deudas">Deudas</button>
+    <button class="tab" data-tab="gastos">Gastos</button>
     <button class="tab" data-tab="historial">Historial</button>
   </div>
 
@@ -180,6 +199,41 @@
       <button class="btn sm" id="add-deuda-btn">+ Deuda</button>
     </div>
     <div id="deudas-list" class="stack"></div>
+  </div>
+
+  <!-- GASTOS -->
+  <div id="tab-gastos" class="hidden">
+    <div class="card" id="asistente-card">
+      <div class="row">
+        <h2>🤖 Asistente</h2>
+        <span class="muted" id="asistente-uso" style="font-size:11px;"></span>
+      </div>
+      <p class="muted" style="font-size:12px;margin-top:4px;">Dime qué gastaste, mándame la foto de un ticket, o pregúntame en qué se está yendo tu dinero.</p>
+      <div id="asistente-chat" class="stack" style="margin-top:10px;"></div>
+      <div id="asistente-foto-preview" class="foto-preview hidden" style="margin-top:10px;"></div>
+      <textarea id="asistente-input" rows="2" style="margin-top:10px;" placeholder="Ej. &quot;gasté 350 en el súper con la Nu&quot;"></textarea>
+      <div class="btn-row" style="margin-top:8px;align-items:center;">
+        <label class="btn sm file-btn" for="asistente-foto">📷 Foto</label>
+        <input type="file" id="asistente-foto" accept="image/*" class="hidden" />
+        <button class="btn sm ghost" id="asistente-limpiar">Limpiar</button>
+        <button class="btn sm primary" id="asistente-enviar" style="margin-left:auto;">Enviar</button>
+      </div>
+    </div>
+
+    <div class="row" style="margin-bottom:8px;">
+      <h2>Gastos</h2>
+      <div class="btn-row">
+        <button class="btn sm ghost" id="categorias-btn">Categorías</button>
+        <button class="btn sm" id="add-gasto-btn">+ Gasto</button>
+      </div>
+    </div>
+    <div class="mes-nav">
+      <button class="btn sm" id="mes-prev">‹</button>
+      <b id="mes-label"></b>
+      <button class="btn sm" id="mes-next">›</button>
+    </div>
+    <div id="gastos-resumen"></div>
+    <div id="gastos-list"></div>
   </div>
 
   <!-- HISTORIAL -->
@@ -469,7 +523,7 @@ function rendimientoProjectTotal(id, cuenta, days, rendimientosMap) {
 }
 
 /* ============================ APP STATE ================================ */
-let state = { rendimientos: {}, deudas: {}, movimientos: {}, snapshots: {}, ganancias: null };
+let state = { rendimientos: {}, deudas: {}, movimientos: {}, snapshots: {}, ganancias: null, gastos: {}, categorias: null, asistenteUso: {} };
 let currentTab = 'rendimientos';
 let appInitialized = false;
 
@@ -481,6 +535,9 @@ function initApp() {
   db.ref(pRoot('deudas')).on('value', (snap) => { state.deudas = snap.val() || {}; render(); });
   db.ref(pRoot('movimientos')).limitToLast(150).on('value', (snap) => { state.movimientos = snap.val() || {}; render(); });
   db.ref(pRoot('snapshots')).limitToLast(120).on('value', (snap) => { state.snapshots = snap.val() || {}; render(); });
+  db.ref(pRoot('gastos')).on('value', (snap) => { state.gastos = snap.val() || {}; renderGastos(); });
+  db.ref(pRoot('categorias')).on('value', (snap) => { state.categorias = snap.val(); renderGastos(); });
+  db.ref(pRoot('asistenteUso')).on('value', (snap) => { state.asistenteUso = snap.val() || {}; renderAsistenteUso(); });
   db.ref(pRoot('ganancias')).on('value', (snap) => {
     if (snap.val()) { state.ganancias = snap.val(); render(); }
     else initGananciasTracker(); // primera vez: arranca el contador en ceros desde hoy
@@ -490,7 +547,7 @@ function initApp() {
     tabEl.addEventListener('click', () => {
       currentTab = tabEl.dataset.tab;
       document.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t === tabEl));
-      ['rendimientos', 'deudas', 'historial'].forEach(name => {
+      ['rendimientos', 'deudas', 'gastos', 'historial'].forEach(name => {
         document.getElementById('tab-' + name).classList.toggle('hidden', name !== currentTab);
       });
     });
@@ -500,6 +557,11 @@ function initApp() {
   document.getElementById('add-deuda-btn').addEventListener('click', () => openDeudaForm());
   document.getElementById('seed-btn').addEventListener('click', seedInitialData);
   document.getElementById('reset-ganancias-btn').addEventListener('click', resetGananciasTracker);
+  document.getElementById('add-gasto-btn').addEventListener('click', () => openGastoForm());
+  document.getElementById('categorias-btn').addEventListener('click', openCategoriasForm);
+  document.getElementById('mes-prev').addEventListener('click', () => { gastosMes = mesAnteriorDe(gastosMes); renderGastos(); });
+  document.getElementById('mes-next').addEventListener('click', () => { gastosMes = mesSiguienteDe(gastosMes); renderGastos(); });
+  initAsistente();
 }
 
 /* ============================ MOVEMENT LOG ============================= */
@@ -550,6 +612,7 @@ function render() {
   renderRendimientos();
   renderDeudas();
   renderHistorial();
+  renderGastos();
   renderChart();
   const empty = Object.keys(state.rendimientos).length === 0 && Object.keys(state.deudas).length === 0;
   document.getElementById('seed-banner').classList.toggle('hidden', !empty);
@@ -1321,6 +1384,423 @@ function registrarPagoDeuda(id) {
       logMovimiento({ tipo: 'pago_vinculado', refId: id, nombre: deuda.institucion, nota: `Pago registrado: ${fmtMoney(monto)}${cuentaLigada ? ` (restado de ${cuentaLigada.nombre})` : ''}` });
       toast('Pago registrado');
       closeModal();
+    });
+  });
+}
+
+/* ================================ GASTOS ==================================
+   patrimonio/{uid}/gastos/{id} = { fecha, monto, deudaId|null, categoria,
+   descripcion, ts, origen: 'manual'|'asistente' }
+   Un gasto con tarjeta SE SUMA al monto total de esa deuda; editarlo o borrarlo
+   ajusta la deuda de vuelta. "Sin tarjeta" (efectivo/débito) no toca ninguna deuda.
+   mesDe/resumenMesGastos tienen su equivalente en netlify/lib/gastos.js.
+   ======================================================================== */
+const CATEGORIAS_DEFAULT = ['Comida', 'Súper', 'Transporte', 'Servicios', 'Entretenimiento', 'Salud', 'Compras', 'Suscripciones', 'Otros'];
+const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
+const COLORES_BARRA = ['var(--gold)', 'var(--blue)', 'var(--green)', '#C38BFF', '#FF9F6B', '#6BE0FF', '#FF6BB5', '#B5C76B', 'var(--muted)'];
+
+// Fecha LOCAL (no UTC): un gasto de las 11pm en CDMX es de hoy, no de mañana.
+const localISO = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const mesDe = (fecha) => String(fecha || '').slice(0, 7);
+const round2 = (n) => Math.round(n * 100) / 100;
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+function mesAnteriorDe(mes) { const [y, m] = mes.split('-').map(Number); return m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, '0')}`; }
+function mesSiguienteDe(mes) { const [y, m] = mes.split('-').map(Number); return m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, '0')}`; }
+function nombreMesDe(mes) { const [y, m] = mes.split('-').map(Number); return `${MESES[m - 1]} ${y}`; }
+
+let gastosMes = mesDe(localISO());
+
+function categoriasLista() {
+  const raw = state.categorias;
+  const arr = (Array.isArray(raw) ? raw : Object.values(raw || {})).filter(c => typeof c === 'string' && c.trim());
+  return arr.length ? arr : CATEGORIAS_DEFAULT;
+}
+
+// Tarjetas a las que se puede cargar un gasto: deudas con monto conocido.
+function tarjetasParaGasto() {
+  return Object.entries(state.deudas).filter(([, d]) => !d.montoPendiente).sort((a, b) => a[1].institucion.localeCompare(b[1].institucion));
+}
+
+function nombreTarjetaDe(deudaId) {
+  if (!deudaId) return 'Sin tarjeta';
+  return state.deudas[deudaId]?.institucion || 'Tarjeta eliminada';
+}
+
+function resumenMesGastos(mes, hastaDia = 31) {
+  const porCategoria = {}, porTarjeta = {};
+  let total = 0, count = 0;
+  for (const g of Object.values(state.gastos)) {
+    if (mesDe(g.fecha) !== mes || !(g.monto > 0) || parseInt(g.fecha.slice(8, 10), 10) > hastaDia) continue;
+    total += g.monto; count += 1;
+    const cat = g.categoria || 'Otros';
+    porCategoria[cat] = (porCategoria[cat] || 0) + g.monto;
+    const t = nombreTarjetaDe(g.deudaId);
+    porTarjeta[t] = (porTarjeta[t] || 0) + g.monto;
+  }
+  const ordenar = (o) => Object.entries(o).sort((a, b) => b[1] - a[1]);
+  return { total, count, porCategoria: ordenar(porCategoria), porTarjeta: ordenar(porTarjeta) };
+}
+
+function barrasHtml(pares, total) {
+  return pares.map(([nombre, monto], i) => {
+    const pct = total > 0 ? monto / total : 0;
+    return `<div class="bar-row">
+      <div class="row"><span>${esc(nombre)}</span><span><b>${fmtMoney(monto)}</b> <span class="muted" style="font-size:11px;">${Math.round(pct * 100)}%</span></span></div>
+      <div class="uso-bar"><div class="uso-fill" style="width:${(pct * 100).toFixed(1)}%;background:${COLORES_BARRA[i % COLORES_BARRA.length]};"></div></div>
+    </div>`;
+  }).join('');
+}
+
+function renderGastos() {
+  const resumenEl = document.getElementById('gastos-resumen');
+  const listEl = document.getElementById('gastos-list');
+  if (!resumenEl) return;
+  const hoy = localISO();
+  const mesActual = mesDe(hoy);
+  document.getElementById('mes-label').textContent = nombreMesDe(gastosMes);
+  document.getElementById('mes-next').disabled = gastosMes >= mesActual;
+  document.getElementById('mes-next').style.opacity = gastosMes >= mesActual ? .35 : 1;
+
+  const r = resumenMesGastos(gastosMes);
+  const mesPrev = mesAnteriorDe(gastosMes);
+  const prev = resumenMesGastos(mesPrev);
+  let comparacion = '';
+  if (gastosMes === mesActual) {
+    // Mes en curso: compara contra el mismo número de días del mes pasado (si no, siempre "gastas menos").
+    const dia = parseInt(hoy.slice(8, 10), 10);
+    const prevAlDia = resumenMesGastos(mesPrev, dia);
+    if (prevAlDia.total > 0) {
+      const delta = (r.total - prevAlDia.total) / prevAlDia.total;
+      comparacion = `<p style="font-size:12px;margin-top:4px;color:${delta > 0 ? 'var(--red)' : 'var(--green)'};">${delta > 0 ? '▲' : '▼'} ${Math.abs(delta * 100).toFixed(0)}% vs ${MESES[Number(mesPrev.slice(5)) - 1]} al día ${dia} (${fmtMoney(prevAlDia.total)})</p>`;
+    }
+  } else if (prev.total > 0) {
+    const delta = (r.total - prev.total) / prev.total;
+    comparacion = `<p style="font-size:12px;margin-top:4px;color:${delta > 0 ? 'var(--red)' : 'var(--green)'};">${delta > 0 ? '▲' : '▼'} ${Math.abs(delta * 100).toFixed(0)}% vs ${nombreMesDe(mesPrev)} (${fmtMoney(prev.total)})</p>`;
+  }
+
+  if (!r.count) {
+    resumenEl.innerHTML = `<div class="card"><div class="empty-state">Sin gastos en ${nombreMesDe(gastosMes)}.<br>Agrégalos con "+ Gasto" o díselos al asistente.</div></div>`;
+    listEl.innerHTML = '';
+    return;
+  }
+
+  resumenEl.innerHTML = `
+    <div class="card">
+      <div class="row">
+        <span class="muted" style="font-size:12px;">TOTAL DEL MES</span>
+        <button class="btn sm ghost" id="analizar-mes-btn">🤖 Analizar</button>
+      </div>
+      <div class="amount red">${fmtMoney(r.total)}</div>
+      <div class="muted" style="font-size:12px;">${r.count} gasto${r.count === 1 ? '' : 's'}</div>
+      ${comparacion}
+    </div>
+    <div class="card"><h2>Por categoría</h2>${barrasHtml(r.porCategoria, r.total)}</div>
+    <div class="card"><h2>Por tarjeta</h2>${barrasHtml(r.porTarjeta, r.total)}</div>
+  `;
+  document.getElementById('analizar-mes-btn').addEventListener('click', () => {
+    document.getElementById('asistente-input').value = `Analiza mis gastos de ${nombreMesDe(gastosMes)}: en qué se fue la mayor parte, qué cambió contra el mes anterior y qué me sugieres.`;
+    document.getElementById('asistente-card').scrollIntoView({ behavior: 'smooth' });
+    asistenteEnviar();
+  });
+
+  const delMes = Object.entries(state.gastos)
+    .filter(([, g]) => mesDe(g.fecha) === gastosMes)
+    .sort((a, b) => b[1].fecha.localeCompare(a[1].fecha) || (b[1].ts || 0) - (a[1].ts || 0));
+  let html = '<div class="card"><h2>Detalle</h2>';
+  let diaActual = null;
+  for (const [id, g] of delMes) {
+    if (g.fecha !== diaActual) {
+      diaActual = g.fecha;
+      html += `<div class="gasto-dia">${new Date(g.fecha + 'T12:00:00').toLocaleDateString('es-MX', { weekday: 'short', day: 'numeric', month: 'short' })}</div>`;
+    }
+    html += `<div class="gasto-item" data-gasto="${id}">
+      <div style="min-width:0;">
+        <div style="font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(g.descripcion || g.categoria)}${g.origen === 'asistente' ? ' <span title="Registrado con el asistente">🤖</span>' : ''}</div>
+        <div class="muted" style="font-size:11px;">${esc(g.categoria)} · ${esc(nombreTarjetaDe(g.deudaId))}</div>
+      </div>
+      <b style="white-space:nowrap;">${fmtMoney(g.monto)}</b>
+    </div>`;
+  }
+  html += '<p class="muted" style="font-size:11px;margin-top:8px;">Toca un gasto para editarlo o borrarlo.</p></div>';
+  listEl.innerHTML = html;
+  listEl.querySelectorAll('[data-gasto]').forEach(el => el.addEventListener('click', () => openGastoForm(el.dataset.gasto)));
+}
+
+function opcionesTarjetaHtml(seleccionada) {
+  return `<option value="">Sin tarjeta (efectivo / débito)</option>` +
+    tarjetasParaGasto().map(([id, d]) => `<option value="${id}" ${id === seleccionada ? 'selected' : ''}>${esc(d.institucion)}</option>`).join('');
+}
+function opcionesCategoriaHtml(seleccionada) {
+  const cats = categoriasLista();
+  const extra = seleccionada && !cats.includes(seleccionada) ? [seleccionada] : [];
+  return [...cats, ...extra].map(c => `<option ${c === seleccionada ? 'selected' : ''}>${esc(c)}</option>`).join('');
+}
+
+// Aplica a la base de datos un conjunto de gastos nuevos/editados/borrados, ajustando
+// el monto total de cada tarjeta involucrada en una sola escritura.
+//   cambios: [{ id, antes: gasto|null, despues: gasto|null }]
+function aplicarCambiosGastos(cambios) {
+  const updates = {};
+  const deltas = {};
+  for (const { id, antes, despues } of cambios) {
+    if (antes?.deudaId) deltas[antes.deudaId] = (deltas[antes.deudaId] || 0) - antes.monto;
+    if (despues?.deudaId) deltas[despues.deudaId] = (deltas[despues.deudaId] || 0) + despues.monto;
+    updates[pRoot('gastos/' + id)] = despues;
+  }
+  const logs = [];
+  for (const [deudaId, delta] of Object.entries(deltas)) {
+    const d = state.deudas[deudaId];
+    if (!d || d.montoPendiente || Math.abs(delta) < 0.005) continue; // tarjeta borrada o con monto pendiente: no se toca
+    const nuevo = Math.max(0, round2((d.montoTotal || 0) + delta));
+    updates[pRoot(`deudas/${deudaId}/montoTotal`)] = nuevo;
+    logs.push({ tipo: 'gasto', refId: deudaId, nombre: d.institucion, campo: 'monto', valorAnterior: d.montoTotal || 0, valorNuevo: nuevo,
+      nota: `${delta > 0 ? 'Gasto' : 'Ajuste de gasto'}: ${fmtMoney(Math.abs(delta))}` });
+  }
+  return db.ref().update(updates).then(() => Promise.all(logs.map(logMovimiento)));
+}
+
+function leerGastoDeForm(root) {
+  const monto = parseFloat(root.querySelector('[name="monto"]').value);
+  if (Number.isNaN(monto) || monto <= 0) return { error: 'Ingresa un monto válido' };
+  const fecha = root.querySelector('[name="fecha"]').value || localISO();
+  return {
+    monto: round2(monto),
+    deudaId: root.querySelector('[name="tarjeta"]').value || null,
+    categoria: root.querySelector('[name="categoria"]').value,
+    descripcion: root.querySelector('[name="descripcion"]').value.trim(),
+    fecha,
+  };
+}
+
+function openGastoForm(id) {
+  const g = id ? state.gastos[id] : null;
+  const modal = renderModal(g ? 'Editar gasto' : 'Nuevo gasto', `
+    <div class="field"><label>Monto</label><input name="monto" type="number" inputmode="decimal" step="0.01" min="0" value="${g ? g.monto : ''}" placeholder="0.00" /></div>
+    <div class="field"><label>¿En qué fue?</label><input name="descripcion" value="${esc(g?.descripcion || '')}" placeholder="Ej. Súper Walmart, Uber, cena" /></div>
+    <div class="field"><label>Categoría</label><select name="categoria">${opcionesCategoriaHtml(g?.categoria)}</select></div>
+    <div class="field"><label>Tarjeta</label><select name="tarjeta">${opcionesTarjetaHtml(g?.deudaId)}</select></div>
+    <div class="field"><label>Fecha</label><input name="fecha" type="date" value="${g?.fecha || localISO()}" max="${localISO()}" /></div>
+    <p class="muted" style="font-size:11px;margin-bottom:10px;">Si eliges una tarjeta, el monto se suma a lo que debes en ella${g ? ' (y si cambias el monto o la tarjeta, se ajusta)' : ''}.</p>
+    <button class="btn primary block" id="f-save">Guardar</button>
+    ${g ? '<button class="btn danger block" id="f-delete" style="margin-top:8px;">Eliminar gasto</button>' : ''}
+  `);
+  if (!g) setTimeout(() => modal.querySelector('[name="monto"]').focus(), 50);
+  modal.querySelector('#f-save').addEventListener('click', () => {
+    const datos = leerGastoDeForm(modal);
+    if (datos.error) { toast(datos.error); return; }
+    const despues = { ...(g || {}), ...datos, ts: g?.ts || Date.now(), origen: g?.origen || 'manual' };
+    aplicarCambiosGastos([{ id: id || uid(), antes: g, despues }]).then(() => {
+      gastosMes = mesDe(datos.fecha);
+      toast(g ? 'Gasto actualizado' : 'Gasto guardado');
+      closeModal();
+      renderGastos();
+    });
+  });
+  modal.querySelector('#f-delete')?.addEventListener('click', () => {
+    if (!confirm(`¿Eliminar este gasto de ${fmtMoney(g.monto)}?${g.deudaId ? ' Se restará de la deuda de ' + nombreTarjetaDe(g.deudaId) + '.' : ''}`)) return;
+    aplicarCambiosGastos([{ id, antes: g, despues: null }]).then(() => { toast('Gasto eliminado'); closeModal(); });
+  });
+}
+
+function openCategoriasForm() {
+  const original = categoriasLista();
+  const filaHtml = (c, i) => `<div class="row" style="margin-bottom:6px;"><input data-orig="${i ?? ''}" value="${esc(c)}" /><button class="btn sm danger" data-quitar>✕</button></div>`;
+  const modal = renderModal('Categorías', `
+    <p class="muted" style="font-size:12px;margin-bottom:10px;">Si cambias el nombre de una categoría, también se actualiza en los gastos que ya la tienen.</p>
+    <div id="cat-list">${original.map((c, i) => filaHtml(c, i)).join('')}</div>
+    <button class="btn sm" id="cat-add" style="margin:4px 0 12px;">+ Categoría</button>
+    <button class="btn primary block" id="f-save">Guardar</button>
+  `);
+  const list = modal.querySelector('#cat-list');
+  const bindQuitar = () => list.querySelectorAll('[data-quitar]').forEach(b => { b.onclick = () => b.parentElement.remove(); });
+  bindQuitar();
+  modal.querySelector('#cat-add').addEventListener('click', () => {
+    list.insertAdjacentHTML('beforeend', filaHtml('', null));
+    bindQuitar();
+    list.lastElementChild.querySelector('input').focus();
+  });
+  modal.querySelector('#f-save').addEventListener('click', () => {
+    const filas = [...list.querySelectorAll('input')].map(inp => ({ orig: inp.dataset.orig === '' ? null : original[+inp.dataset.orig], nombre: inp.value.trim() })).filter(f => f.nombre);
+    const nombres = [...new Set(filas.map(f => f.nombre))];
+    if (!nombres.length) { toast('Deja al menos una categoría'); return; }
+    const updates = { [pRoot('categorias')]: nombres };
+    for (const f of filas) {
+      if (!f.orig || f.orig === f.nombre) continue;
+      for (const [gid, g] of Object.entries(state.gastos)) {
+        if (g.categoria === f.orig) updates[pRoot(`gastos/${gid}/categoria`)] = f.nombre;
+      }
+    }
+    db.ref().update(updates).then(() => { toast('Categorías guardadas'); closeModal(); });
+  });
+}
+
+/* ============================== ASISTENTE ================================
+   Habla con netlify/functions/asistente.js (Claude). La función solo PROPONE
+   gastos; aquí se muestran editables y el usuario confirma antes de guardar.
+   ======================================================================== */
+let asistenteHist = [];        // [{ rol: 'user'|'assistant', texto }] para preguntas de seguimiento
+let asistenteFoto = null;      // { mediaType, data (base64), url }
+let asistenteOcupado = false;
+
+function initAsistente() {
+  document.getElementById('asistente-enviar').addEventListener('click', asistenteEnviar);
+  document.getElementById('asistente-input').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey && !('ontouchstart' in window)) { e.preventDefault(); asistenteEnviar(); }
+  });
+  document.getElementById('asistente-foto').addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      asistenteFoto = await prepararImagen(file);
+      renderFotoPreview();
+    } catch {
+      toast('No se pudo leer esa imagen');
+    }
+  });
+  document.getElementById('asistente-limpiar').addEventListener('click', () => {
+    asistenteHist = [];
+    asistenteFoto = null;
+    renderFotoPreview();
+    document.getElementById('asistente-chat').innerHTML = '';
+  });
+  renderAsistenteUso();
+}
+
+function renderAsistenteUso() {
+  const el = document.getElementById('asistente-uso');
+  if (!el) return;
+  const uso = state.asistenteUso?.[mesDe(localISO())];
+  el.textContent = uso?.llamadas ? `Este mes: ${uso.llamadas} consulta${uso.llamadas === 1 ? '' : 's'}${uso.costoUSD != null ? ` · ~US$${uso.costoUSD.toFixed(2)}` : ''}` : '';
+}
+
+function renderFotoPreview() {
+  const el = document.getElementById('asistente-foto-preview');
+  el.classList.toggle('hidden', !asistenteFoto);
+  el.innerHTML = asistenteFoto ? `<img src="${asistenteFoto.url}" alt="" /><span style="flex:1;">Foto lista para enviar</span><button class="btn sm ghost" id="quitar-foto">Quitar</button>` : '';
+  el.querySelector('#quitar-foto')?.addEventListener('click', () => { asistenteFoto = null; renderFotoPreview(); });
+}
+
+// Reduce la foto a máx. 1568 px por lado en JPEG: es lo más que la IA aprovecha,
+// y así se sube rápido y cuesta menos.
+function prepararImagen(file) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      const max = 1568;
+      const escala = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(img.naturalWidth * escala);
+      canvas.height = Math.round(img.naturalHeight * escala);
+      canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+      URL.revokeObjectURL(url);
+      const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+      resolve({ mediaType: 'image/jpeg', data: dataUrl.split(',')[1], url: dataUrl });
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('imagen')); };
+    img.src = url;
+  });
+}
+
+function agregarMensajeChat(clase, html) {
+  const chat = document.getElementById('asistente-chat');
+  const el = document.createElement('div');
+  el.className = 'chat-msg ' + clase;
+  el.innerHTML = html;
+  chat.appendChild(el);
+  return el;
+}
+
+async function asistenteEnviar() {
+  if (asistenteOcupado) return;
+  const input = document.getElementById('asistente-input');
+  const texto = input.value.trim();
+  const foto = asistenteFoto;
+  if (!texto && !foto) { toast('Escribe algo o agrega una foto'); return; }
+
+  asistenteOcupado = true;
+  const boton = document.getElementById('asistente-enviar');
+  boton.disabled = true;
+  agregarMensajeChat('user', `${foto ? `<img src="${foto.url}" alt="" style="max-width:120px;border-radius:8px;display:block;margin-bottom:${texto ? 6 : 0}px;" />` : ''}${esc(texto)}`);
+  const pensando = agregarMensajeChat('bot', '<span class="muted">Pensando…</span>');
+  input.value = '';
+  asistenteFoto = null;
+  renderFotoPreview();
+
+  try {
+    const token = await auth.currentUser.getIdToken();
+    const res = await fetch('/api/asistente', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+      body: JSON.stringify({
+        texto,
+        imagen: foto ? { mediaType: foto.mediaType, data: foto.data } : null,
+        hoy: localISO(),
+        historial: asistenteHist.slice(-8),
+      }),
+    });
+    const raw = (await res.text()).trim();
+    let data;
+    try { data = JSON.parse(raw); } catch { throw new Error(res.status === 404 ? 'El asistente todavía no está desplegado.' : 'El asistente no respondió bien. Intenta de nuevo.'); }
+    if (data.error) throw new Error(data.error);
+
+    asistenteHist.push({ rol: 'user', texto: texto || '[foto de un comprobante]' });
+    if (data.tipo === 'gastos') {
+      pensando.remove();
+      mostrarPropuesta(data);
+      asistenteHist.push({ rol: 'assistant', texto: `${data.respuesta} (Propuse: ${data.gastos.map(g => `${g.descripcion} ${g.monto}`).join(', ')})` });
+    } else {
+      pensando.innerHTML = esc(data.respuesta);
+      asistenteHist.push({ rol: 'assistant', texto: data.respuesta });
+    }
+  } catch (err) {
+    pensando.className = 'chat-msg error';
+    pensando.textContent = err.message || 'No se pudo contactar al asistente.';
+    if (!texto && foto) { asistenteFoto = foto; renderFotoPreview(); }
+    else if (!input.value) input.value = texto;
+  } finally {
+    asistenteOcupado = false;
+    boton.disabled = false;
+  }
+}
+
+// Muestra los gastos que propuso la IA, editables, para confirmarlos.
+function mostrarPropuesta(data) {
+  const el = agregarMensajeChat('bot', '');
+  el.style.whiteSpace = 'normal';
+  el.innerHTML = `
+    ${data.respuesta ? `<div style="margin-bottom:4px;">${esc(data.respuesta)}</div>` : ''}
+    ${data.gastos.map((g, i) => `
+      <div class="propuesta" data-i="${i}">
+        <label style="display:flex;align-items:center;gap:6px;margin:0;color:var(--text);font-size:13px;"><input type="checkbox" name="incluir" checked style="width:auto;" /> Incluir</label>
+        <div class="grid2">
+          <input name="monto" type="number" inputmode="decimal" step="0.01" value="${g.monto}" />
+          <input name="fecha" type="date" value="${g.fecha}" max="${localISO()}" />
+        </div>
+        <input name="descripcion" value="${esc(g.descripcion)}" style="margin-top:6px;" placeholder="¿En qué fue?" />
+        <div class="grid2">
+          <select name="categoria">${opcionesCategoriaHtml(g.categoria)}</select>
+          <select name="tarjeta">${opcionesTarjetaHtml(g.deudaId)}</select>
+        </div>
+      </div>`).join('')}
+    <button class="btn primary block" data-guardar style="margin-top:10px;">Guardar ${data.gastos.length === 1 ? 'gasto' : 'gastos'}</button>
+  `;
+  el.querySelector('[data-guardar]').addEventListener('click', () => {
+    const cambios = [];
+    for (const box of el.querySelectorAll('.propuesta')) {
+      if (!box.querySelector('[name="incluir"]').checked) continue;
+      const datos = leerGastoDeForm(box);
+      if (datos.error) { toast(datos.error); return; }
+      cambios.push({ id: uid(), antes: null, despues: { ...datos, ts: Date.now(), origen: 'asistente' } });
+    }
+    if (!cambios.length) { toast('No seleccionaste ningún gasto'); return; }
+    aplicarCambiosGastos(cambios).then(() => {
+      const total = cambios.reduce((s, c) => s + c.despues.monto, 0);
+      el.innerHTML = `✓ Guardé ${cambios.length} gasto${cambios.length === 1 ? '' : 's'} por ${fmtMoney(total)}.`;
+      gastosMes = mesDe(cambios[0].despues.fecha);
+      renderGastos();
+      toast('Gastos guardados');
     });
   });
 }
