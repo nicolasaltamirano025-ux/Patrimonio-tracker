@@ -4,10 +4,16 @@
 
 import Anthropic from '@anthropic-ai/sdk';
 
-export const MODELO = process.env.ASISTENTE_MODEL || 'claude-opus-5-5';
+// Sonnet 5.5 por defecto: registrar gastos y contestar preguntas sobre ellos es trabajo
+// sencillo, no hace falta Opus. Haiku 5.5 (ASISTENTE_MODEL=claude-haiku-5-5) es aún más barato.
+export const MODELO = process.env.ASISTENTE_MODEL || 'claude-sonnet-5-5';
+
+// Haiku 5.5 no tiene fallback del lado del servidor; mandarle el parámetro daría error.
+const SOPORTA_FALLBACKS = (m) => !m.startsWith('claude-haiku');
 
 // USD por millón de tokens (entrada, salida). Solo para estimar el gasto en la app.
 const PRECIOS = {
+  'claude-sonnet-5-5': [2, 10],
   'claude-opus-5-5': [4, 20],
   'claude-haiku-5-5': [0.10, 0.50],
 };
@@ -25,13 +31,14 @@ export class ErrorAsistente extends Error {}
 export async function llamarClaude({ system, messages, schema, maxTokens = 4000, effort = 'low', timeoutMs = 50000 }) {
   if (!process.env.ANTHROPIC_API_KEY) throw new ErrorAsistente('El asistente no está activado: falta ANTHROPIC_API_KEY en Netlify.');
   const client = new Anthropic({ timeout: timeoutMs, maxRetries: 1 });
+  // Si el modelo rechaza la solicitud por política, la API la reintenta sola con el
+  // modelo de respaldo recomendado, dentro de la misma llamada.
+  const fallback = SOPORTA_FALLBACKS(MODELO) ? { betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' } : {};
   const response = await client.beta.messages.create({
     model: MODELO,
     max_tokens: maxTokens,
-    // Si el modelo principal rechaza la solicitud por política, la API la reintenta
-    // sola con el modelo de respaldo recomendado, dentro de la misma llamada.
-    betas: ['server-side-fallback-2026-07-01'],
-    fallbacks: 'default',
+    ...fallback,
+    // effort "low": en tareas simples el modelo casi no "piensa" → más rápido y barato.
     output_config: { effort, format: { type: 'json_schema', schema } },
     system,
     messages,
