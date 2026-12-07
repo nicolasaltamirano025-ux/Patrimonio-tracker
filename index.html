@@ -95,7 +95,7 @@
   .chat-msg.bot{background:rgba(61,220,151,.08);border:1px solid rgba(61,220,151,.25);}
   .chat-msg.error{background:rgba(255,107,107,.1);border:1px solid rgba(255,107,107,.3);}
   .propuesta{border:1px solid var(--border);border-radius:12px;padding:10px;margin-top:8px;}
-  .propuesta .grid2{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:6px;}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:6px;}
   .propuesta input,.propuesta select{padding:7px 8px;font-size:14px;}
   .foto-preview{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted);margin-bottom:8px;}
   .foto-preview img{width:44px;height:44px;object-fit:cover;border-radius:8px;}
@@ -292,6 +292,16 @@ const todayISO = () => new Date().toISOString().slice(0, 10);
 const daysBetween = (a, b) => Math.round((new Date(b) - new Date(a)) / 86400000);
 const addDays = (dateISO, n) => { const d = new Date(dateISO + 'T00:00:00'); d.setDate(d.getDate() + n); return d.toISOString().slice(0, 10); };
 const uid = () => db.ref().push().key;
+
+/* ---- Moneda: el patrimonio se lleva en pesos; las tarjetas de EE.UU. (moneda 'USD')
+   guardan su deuda en dólares y se convierten a pesos con el tipo de cambio del día
+   (patrimonio/{uid}/tipoCambio, lo actualizan las funciones de Netlify). ---- */
+const monedaDeuda = (d) => (d?.moneda === 'USD' ? 'USD' : 'MXN');
+const fmtUSD = (n) => (n === null || n === undefined || Number.isNaN(n)) ? '—' : 'US$' + n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const fmtMon = (n, moneda) => (moneda === 'USD' ? fmtUSD(n) : fmtMoney(n));
+const tcActual = () => state.tipoCambio?.usdMxn || null;
+// Convierte a pesos; null si es en dólares y todavía no hay tipo de cambio.
+const aMXN = (n, moneda) => (moneda === 'USD' ? (tcActual() ? n * tcActual() : null) : n);
 
 // Cada usuario tiene su propio árbol de datos, aislado del de los demás.
 // currentUid se fija al iniciar sesión; pRoot() arma la ruta con ese prefijo.
@@ -523,7 +533,7 @@ function rendimientoProjectTotal(id, cuenta, days, rendimientosMap) {
 }
 
 /* ============================ APP STATE ================================ */
-let state = { rendimientos: {}, deudas: {}, movimientos: {}, snapshots: {}, ganancias: null, gastos: {}, categorias: null, asistenteUso: {} };
+let state = { rendimientos: {}, deudas: {}, movimientos: {}, snapshots: {}, ganancias: null, gastos: {}, categorias: null, asistenteUso: {}, tipoCambio: null };
 let currentTab = 'rendimientos';
 let appInitialized = false;
 
@@ -538,6 +548,11 @@ function initApp() {
   db.ref(pRoot('gastos')).on('value', (snap) => { state.gastos = snap.val() || {}; renderGastos(); });
   db.ref(pRoot('categorias')).on('value', (snap) => { state.categorias = snap.val(); renderGastos(); });
   db.ref(pRoot('asistenteUso')).on('value', (snap) => { state.asistenteUso = snap.val() || {}; renderAsistenteUso(); });
+  db.ref(pRoot('tipoCambio')).on('value', (snap) => {
+    state.tipoCambio = snap.val();
+    render();
+    if (state.tipoCambio?.actualizado !== localISO()) refrescarTipoCambio();
+  });
   db.ref(pRoot('ganancias')).on('value', (snap) => {
     if (snap.val()) { state.ganancias = snap.val(); render(); }
     else initGananciasTracker(); // primera vez: arranca el contador en ceros desde hoy
@@ -635,8 +650,10 @@ function renderGanancias() {
 function renderZoneA() {
   const totalRendimientos = Object.values(state.rendimientos).reduce((s, c) => s + rendimientoBalanceHoy(c), 0);
   const deudasArr = Object.values(state.deudas);
-  const totalDeudasConocidas = deudasArr.filter(d => !d.montoPendiente).reduce((s, d) => s + (d.montoTotal || 0), 0);
-  const pendientes = deudasArr.filter(d => d.montoPendiente).map(d => d.institucion);
+  // Deudas en dólares → pesos con el tipo de cambio del día (si aún no hay, quedan fuera y se avisa).
+  const sinTC = deudasArr.filter(d => !d.montoPendiente && aMXN(d.montoTotal || 0, monedaDeuda(d)) === null);
+  const totalDeudasConocidas = deudasArr.filter(d => !d.montoPendiente && !sinTC.includes(d)).reduce((s, d) => s + aMXN(d.montoTotal || 0, monedaDeuda(d)), 0);
+  const pendientes = deudasArr.filter(d => d.montoPendiente).map(d => d.institucion).concat(sinTC.map(d => `${d.institucion} (en dólares, falta tipo de cambio)`));
 
   document.getElementById('total-rendimientos').textContent = fmtMoney(totalRendimientos);
   document.getElementById('total-deudas').textContent = fmtMoney(totalDeudasConocidas);
@@ -810,7 +827,7 @@ function usoCredito(deuda) {
   const limite = deuda.limiteCredito;
   if (!limite || limite <= 0 || deuda.montoPendiente || deuda.montoTotal == null) return null;
   const usado = deuda.montoTotal;
-  return { limite, usado, pct: usado / limite, disponible: Math.max(0, limite - usado), margen30: limite * UMBRAL_USO - usado };
+  return { moneda: monedaDeuda(deuda), limite, usado, pct: usado / limite, disponible: Math.max(0, limite - usado), margen30: limite * UMBRAL_USO - usado };
 }
 
 function colorUso(pct) {
@@ -821,14 +838,16 @@ function barraUsoHtml(pct) {
   return `<div class="uso-bar"><div class="uso-fill" style="width:${Math.min(100, pct * 100).toFixed(1)}%;background:${colorUso(pct)};"></div><div class="uso-mark" style="left:${UMBRAL_USO * 100}%;" title="30%"></div></div>`;
 }
 
-function margen30Html(margen30, pct) {
+function margen30Html(margen30, pct, moneda = 'MXN') {
   return margen30 >= 0
-    ? `<p style="font-size:12px;margin-top:6px;color:var(--green);">Te quedan ${fmtMoney(margen30)} antes de pasar el 30%</p>`
-    : `<p style="font-size:12px;margin-top:6px;color:${colorUso(pct)};">Ya pasaste el 30% por ${fmtMoney(-margen30)}</p>`;
+    ? `<p style="font-size:12px;margin-top:6px;color:var(--green);">Te quedan ${fmtMon(margen30, moneda)} antes de pasar el 30%</p>`
+    : `<p style="font-size:12px;margin-top:6px;color:${colorUso(pct)};">Ya pasaste el 30% por ${fmtMon(-margen30, moneda)}</p>`;
 }
 
 function resumenUsoHtml(deudasArr) {
-  const conLimite = deudasArr.map(usoCredito).filter(Boolean);
+  // Para el total, todo en pesos (las tarjetas en dólares se convierten; sin tipo de cambio quedan fuera).
+  const conLimite = deudasArr.map(usoCredito).filter(u => u && (u.moneda === 'MXN' || tcActual()))
+    .map(u => u.moneda === 'USD' ? { ...u, usado: aMXN(u.usado, 'USD'), limite: aMXN(u.limite, 'USD') } : u);
   if (!conLimite.length) {
     return '<p class="muted" style="font-size:12px;">Captura el límite de crédito de cada tarjeta (botón Editar) para ver cuánto de tu crédito estás usando.</p>';
   }
@@ -874,7 +893,7 @@ function renderDeudas() {
 
   for (const [id, deuda] of entries) {
     if (deuda.pagoMensualPendiente || deuda.pagoMensual == null) algunoSinPago = true;
-    else sumaPagos += deuda.pagoMensual;
+    else sumaPagos += aMXN(deuda.pagoMensual, monedaDeuda(deuda)) || 0;
 
     const card = document.createElement('div');
     card.className = 'card';
@@ -889,27 +908,29 @@ function renderDeudas() {
       usoHtml = `
         ${barraUsoHtml(uso.pct)}
         <div class="row" style="font-size:12px;color:var(--muted);margin-top:6px;">
-          <span>Usado <b style="color:${colorUso(uso.pct)};">${(uso.pct * 100).toFixed(1)}%</b> de ${fmtMoney(uso.limite)}</span>
-          <span>Disponible ${fmtMoney(uso.disponible)}</span>
+          <span>Usado <b style="color:${colorUso(uso.pct)};">${(uso.pct * 100).toFixed(1)}%</b> de ${fmtMon(uso.limite, uso.moneda)}</span>
+          <span>Disponible ${fmtMon(uso.disponible, uso.moneda)}</span>
         </div>
-        ${margen30Html(uso.margen30, uso.pct)}
+        ${margen30Html(uso.margen30, uso.pct, uso.moneda)}
       `;
     } else if (deuda.limiteCredito) {
-      usoHtml = `<p class="muted" style="font-size:12px;margin-top:6px;">Límite ${fmtMoney(deuda.limiteCredito)} · el uso no se puede calcular mientras el monto siga pendiente.</p>`;
+      usoHtml = `<p class="muted" style="font-size:12px;margin-top:6px;">Límite ${fmtMon(deuda.limiteCredito, monedaDeuda(deuda))} · el uso no se puede calcular mientras el monto siga pendiente.</p>`;
     }
     card.innerHTML = `
       <div class="row">
         <div>
           <h3>${deuda.institucion}</h3>
+          ${monedaDeuda(deuda) === 'USD' ? '<span class="pill blue">USD</span>' : ''}
           ${deuda.diaNotificacion ? `<span class="pill">🔔 día ${deuda.diaNotificacion}</span>` : `<span class="pill">sin alerta</span>`}
         </div>
         <div style="text-align:right;">
-          <div class="amount sm red">${deuda.montoPendiente ? 'Pendiente' : fmtMoney(deuda.montoTotal)}</div>
+          <div class="amount sm red">${deuda.montoPendiente ? 'Pendiente' : fmtMon(deuda.montoTotal, monedaDeuda(deuda))}</div>
+          ${!deuda.montoPendiente && monedaDeuda(deuda) === 'USD' && tcActual() ? `<div class="muted" style="font-size:11px;">≈ ${fmtMoney(aMXN(deuda.montoTotal || 0, 'USD'))}</div>` : ''}
         </div>
       </div>
       ${usoHtml}
       <div class="row" style="font-size:12px;color:var(--muted);margin-top:6px;">
-        <span>Pago mensual: ${deuda.pagoMensualPendiente || deuda.pagoMensual == null ? 'no definido' : fmtMoney(deuda.pagoMensual)}</span>
+        <span>Pago mensual: ${deuda.pagoMensualPendiente || deuda.pagoMensual == null ? 'no definido' : fmtMon(deuda.pagoMensual, monedaDeuda(deuda))}</span>
         ${deuda.diaCorte ? `<span>Corte: día ${deuda.diaCorte}</span>` : ''}
         ${deuda.diaVencimiento ? `<span>Vence: día ${deuda.diaVencimiento}</span>` : ''}
       </div>
@@ -926,7 +947,7 @@ function renderDeudas() {
 
   const summary = document.createElement('div');
   summary.className = 'card';
-  summary.innerHTML = `<div class="row"><span class="muted" style="font-size:12px;">Suma de pagos mensuales conocidos</span><b>${fmtMoney(sumaPagos)}</b></div>${algunoSinPago ? '<p class="muted" style="font-size:11px;margin-top:4px;">Excluye deudas sin pago mensual definido.</p>' : ''}`;
+  summary.innerHTML = `<div class="row"><span class="muted" style="font-size:12px;">Suma de pagos mensuales conocidos</span><b>${fmtMoney(sumaPagos)}</b></div>${tcActual() ? `<p class="muted" style="font-size:11px;margin-top:4px;">Tipo de cambio de hoy: 1 USD = ${tcActual().toFixed(2)} MXN</p>` : ''}${algunoSinPago ? '<p class="muted" style="font-size:11px;margin-top:4px;">Excluye deudas sin pago mensual definido.</p>' : ''}`;
   list.appendChild(summary);
 
   list.querySelectorAll('[data-action="edit-deuda"]').forEach(b => b.addEventListener('click', () => openDeudaForm(b.dataset.id)));
@@ -1307,7 +1328,8 @@ function openDeudaForm(id) {
 
   const modal = renderModal(isEdit ? `Editar ${deuda.institucion}` : 'Nueva deuda', `
     <div class="field"><label>Institución</label><input id="f-institucion" value="${deuda?.institucion || ''}" /></div>
-    <div class="field"><label>Monto total</label><input id="f-monto" type="number" step="0.01" value="${deuda && !deuda.montoPendiente ? deuda.montoTotal : ''}" placeholder="Déjalo vacío si es pendiente de confirmar" /></div>
+    <div class="field"><label>Moneda de la tarjeta</label><select id="f-moneda"><option value="MXN">Pesos (tarjeta mexicana)</option><option value="USD" ${monedaDeuda(deuda) === 'USD' ? 'selected' : ''}>Dólares (tarjeta de EE.UU.)</option></select></div>
+    <div class="field"><label>Monto total (en la moneda de la tarjeta)</label><input id="f-monto" type="number" step="0.01" value="${deuda && !deuda.montoPendiente ? deuda.montoTotal : ''}" placeholder="Déjalo vacío si es pendiente de confirmar" /></div>
     <div class="field"><label>Límite de crédito (opcional)</label><input id="f-limite" type="number" step="0.01" min="0" value="${deuda?.limiteCredito ?? ''}" placeholder="El límite total de la tarjeta, ej. 20000" /></div>
     <div class="field"><label>Pago mensual</label><input id="f-pago" type="number" step="0.01" value="${deuda && !deuda.pagoMensualPendiente && deuda.pagoMensual != null ? deuda.pagoMensual : ''}" placeholder="Déjalo vacío si no está definido" /></div>
     <div class="field"><label>Día de corte (opcional)</label><input id="f-corte" type="number" min="1" max="31" value="${deuda?.diaCorte ?? ''}" /></div>
@@ -1329,6 +1351,7 @@ function openDeudaForm(id) {
       montoTotal: montoRaw === '' ? null : parseFloat(montoRaw),
       montoPendiente: montoRaw === '',
       limiteCredito: limiteRaw === '' || parseFloat(limiteRaw) <= 0 ? null : parseFloat(limiteRaw),
+      moneda: modal.querySelector('#f-moneda').value === 'USD' ? 'USD' : null,
       pagoMensual: pagoRaw === '' ? null : parseFloat(pagoRaw),
       pagoMensualPendiente: pagoRaw === '',
       diaCorte: modal.querySelector('#f-corte').value ? parseInt(modal.querySelector('#f-corte').value, 10) : null,
@@ -1361,7 +1384,7 @@ function registrarPagoDeuda(id) {
   const cuentaLigada = deuda.cuentaRendimientoVinculadaId ? state.rendimientos[deuda.cuentaRendimientoVinculadaId] : null;
 
   const modal = renderModal(`Registrar pago — ${deuda.institucion}`, `
-    <div class="field"><label>Monto pagado</label><input id="f-monto" type="number" step="0.01" value="${sugerido}" /></div>
+    <div class="field"><label>Monto pagado${monedaDeuda(deuda) === 'USD' ? ' (en dólares)' : ''}</label><input id="f-monto" type="number" step="0.01" value="${sugerido}" /></div>
     <div class="field"><label>Reducir el monto total de la deuda por este pago</label>
       <select id="f-reduce"><option value="si">Sí</option><option value="no">No (solo registrar)</option></select>
     </div>
@@ -1378,10 +1401,13 @@ function registrarPagoDeuda(id) {
       updates[pRoot(`deudas/${id}/montoTotal`)] = Math.max(0, (deuda.montoTotal || 0) - monto);
     }
     if (cuentaLigada) {
-      updates[pRoot(`rendimientos/${deuda.cuentaRendimientoVinculadaId}/saldo`)] = Math.max(0, (cuentaLigada.saldo || 0) - monto);
+      // La cuenta ligada está en pesos: si la tarjeta es en dólares, se resta el equivalente.
+      const montoMXN = aMXN(monto, monedaDeuda(deuda));
+      if (montoMXN === null) { toast('Falta el tipo de cambio para restar de la cuenta ligada'); return; }
+      updates[pRoot(`rendimientos/${deuda.cuentaRendimientoVinculadaId}/saldo`)] = Math.max(0, (cuentaLigada.saldo || 0) - montoMXN);
     }
     db.ref().update(updates).then(() => {
-      logMovimiento({ tipo: 'pago_vinculado', refId: id, nombre: deuda.institucion, nota: `Pago registrado: ${fmtMoney(monto)}${cuentaLigada ? ` (restado de ${cuentaLigada.nombre})` : ''}` });
+      logMovimiento({ tipo: 'pago_vinculado', refId: id, nombre: deuda.institucion, nota: `Pago registrado: ${fmtMon(monto, monedaDeuda(deuda))}${cuentaLigada ? ` (restado de ${cuentaLigada.nombre})` : ''}` });
       toast('Pago registrado');
       closeModal();
     });
@@ -1428,17 +1454,18 @@ function nombreTarjetaDe(deudaId) {
 
 function resumenMesGastos(mes, hastaDia = 31) {
   const porCategoria = {}, porTarjeta = {};
-  let total = 0, count = 0;
+  let total = 0, count = 0, totalUSD = 0;
   for (const g of Object.values(state.gastos)) {
     if (mesDe(g.fecha) !== mes || !(g.monto > 0) || parseInt(g.fecha.slice(8, 10), 10) > hastaDia) continue;
     total += g.monto; count += 1;
+    if (g.moneda === 'USD') totalUSD += g.montoOriginal || 0;
     const cat = g.categoria || 'Otros';
     porCategoria[cat] = (porCategoria[cat] || 0) + g.monto;
     const t = nombreTarjetaDe(g.deudaId);
     porTarjeta[t] = (porTarjeta[t] || 0) + g.monto;
   }
   const ordenar = (o) => Object.entries(o).sort((a, b) => b[1] - a[1]);
-  return { total, count, porCategoria: ordenar(porCategoria), porTarjeta: ordenar(porTarjeta) };
+  return { total, count, totalUSD, porCategoria: ordenar(porCategoria), porTarjeta: ordenar(porTarjeta) };
 }
 
 function barrasHtml(pares, total) {
@@ -1492,6 +1519,7 @@ function renderGastos() {
       </div>
       <div class="amount red">${fmtMoney(r.total)}</div>
       <div class="muted" style="font-size:12px;">${r.count} gasto${r.count === 1 ? '' : 's'}</div>
+      ${r.totalUSD ? `<div class="muted" style="font-size:12px;">De eso, ${fmtUSD(r.totalUSD)} pagados en dólares</div>` : ''}
       ${comparacion}
     </div>
     <div class="card"><h2>Por categoría</h2>${barrasHtml(r.porCategoria, r.total)}</div>
@@ -1518,7 +1546,10 @@ function renderGastos() {
         <div style="font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(g.descripcion || g.categoria)}${g.origen === 'asistente' ? ' <span title="Registrado con el asistente">🤖</span>' : ''}</div>
         <div class="muted" style="font-size:11px;">${esc(g.categoria)} · ${esc(nombreTarjetaDe(g.deudaId))}</div>
       </div>
-      <b style="white-space:nowrap;">${fmtMoney(g.monto)}</b>
+      <div style="text-align:right;white-space:nowrap;">
+        <b>${g.moneda === 'USD' ? fmtUSD(g.montoOriginal) : fmtMoney(g.monto)}</b>
+        ${g.moneda === 'USD' ? `<div class="muted" style="font-size:11px;">≈ ${fmtMoney(g.monto)}</div>` : ''}
+      </div>
     </div>`;
   }
   html += '<p class="muted" style="font-size:11px;margin-top:8px;">Toca un gasto para editarlo o borrarlo.</p></div>';
@@ -1543,8 +1574,8 @@ function aplicarCambiosGastos(cambios) {
   const updates = {};
   const deltas = {};
   for (const { id, antes, despues } of cambios) {
-    if (antes?.deudaId) deltas[antes.deudaId] = (deltas[antes.deudaId] || 0) - antes.monto;
-    if (despues?.deudaId) deltas[despues.deudaId] = (deltas[despues.deudaId] || 0) + despues.monto;
+    if (antes?.deudaId) deltas[antes.deudaId] = (deltas[antes.deudaId] || 0) - (montoParaTarjeta(antes, state.deudas[antes.deudaId]) || 0);
+    if (despues?.deudaId) deltas[despues.deudaId] = (deltas[despues.deudaId] || 0) + (montoParaTarjeta(despues, state.deudas[despues.deudaId]) || 0);
     updates[pRoot('gastos/' + id)] = despues;
   }
   const logs = [];
@@ -1554,36 +1585,92 @@ function aplicarCambiosGastos(cambios) {
     const nuevo = Math.max(0, round2((d.montoTotal || 0) + delta));
     updates[pRoot(`deudas/${deudaId}/montoTotal`)] = nuevo;
     logs.push({ tipo: 'gasto', refId: deudaId, nombre: d.institucion, campo: 'monto', valorAnterior: d.montoTotal || 0, valorNuevo: nuevo,
-      nota: `${delta > 0 ? 'Gasto' : 'Ajuste de gasto'}: ${fmtMoney(Math.abs(delta))}` });
+      nota: `${delta > 0 ? 'Gasto' : 'Ajuste de gasto'}: ${fmtMon(Math.abs(delta), monedaDeuda(d))}` });
   }
   return db.ref().update(updates).then(() => Promise.all(logs.map(logMovimiento)));
 }
 
+// Cuánto suma un gasto a una tarjeta, en la moneda de ESA tarjeta: un gasto en dólares
+// con tarjeta mexicana suma su equivalente en pesos; con tarjeta de EE.UU., los dólares.
+function montoParaTarjeta(g, deuda) {
+  if (!g || !deuda) return null;
+  const mt = monedaDeuda(deuda), mg = g.moneda === 'USD' ? 'USD' : 'MXN';
+  const original = g.montoOriginal ?? g.monto;
+  if (mg === mt) return original;
+  if (mt === 'MXN') return g.monto; // equivalente en pesos
+  const tc = g.tipoCambio || tcActual(); // pesos cargados a una tarjeta en dólares
+  return tc ? round2(g.monto / tc) : null;
+}
+
+function monedaGastoDefault() {
+  try { return localStorage.getItem('monedaGasto') || 'USD'; } catch { return 'USD'; }
+}
+
+// Campos de monto + moneda + tipo de cambio (este último solo visible para dólares).
+function camposMontoHtml(g) {
+  const moneda = g?.moneda || (g ? 'MXN' : monedaGastoDefault());
+  const monto = g ? (g.montoOriginal ?? g.monto ?? '') : '';
+  const tc = g?.tipoCambio || tcActual() || '';
+  return `
+    <div class="grid2" style="margin-top:0;">
+      <input name="monto" type="number" inputmode="decimal" step="0.01" min="0" value="${monto}" placeholder="0.00" />
+      <select name="moneda"><option value="USD" ${moneda === 'USD' ? 'selected' : ''}>US$ dólares</option><option value="MXN" ${moneda === 'MXN' ? 'selected' : ''}>$ pesos</option></select>
+    </div>
+    <div data-tc-row class="${moneda === 'USD' ? '' : 'hidden'}" style="display:flex;align-items:center;gap:6px;margin-top:6px;font-size:12px;color:var(--muted);">
+      <span style="white-space:nowrap;">1 USD =</span>
+      <input name="tc" type="number" inputmode="decimal" step="0.0001" min="0" value="${tc}" placeholder="18.50" style="max-width:100px;" />
+      <span style="white-space:nowrap;">MXN</span>
+      <span data-equiv style="margin-left:auto;white-space:nowrap;"></span>
+    </div>`;
+}
+
+function bindCamposMonto(root) {
+  const update = () => {
+    const moneda = root.querySelector('[name="moneda"]').value;
+    root.querySelector('[data-tc-row]').classList.toggle('hidden', moneda !== 'USD');
+    const m = parseFloat(root.querySelector('[name="monto"]').value), tc = parseFloat(root.querySelector('[name="tc"]').value);
+    root.querySelector('[data-equiv]').textContent = moneda === 'USD' && m > 0 && tc > 0 ? '≈ ' + fmtMoney(m * tc) : '';
+  };
+  ['monto', 'moneda', 'tc'].forEach(n => root.querySelector(`[name="${n}"]`).addEventListener('input', update));
+  root.querySelector('[name="moneda"]').addEventListener('change', update);
+  update();
+}
+
 function leerGastoDeForm(root) {
-  const monto = parseFloat(root.querySelector('[name="monto"]').value);
-  if (Number.isNaN(monto) || monto <= 0) return { error: 'Ingresa un monto válido' };
-  const fecha = root.querySelector('[name="fecha"]').value || localISO();
+  const original = parseFloat(root.querySelector('[name="monto"]').value);
+  if (Number.isNaN(original) || original <= 0) return { error: 'Ingresa un monto válido' };
+  const moneda = root.querySelector('[name="moneda"]').value === 'MXN' ? 'MXN' : 'USD';
+  const tcRaw = parseFloat(root.querySelector('[name="tc"]').value);
+  const tipoCambio = tcRaw > 0 ? tcRaw : null;
+  const deudaId = root.querySelector('[name="tarjeta"]').value || null;
+  if (moneda === 'USD' && !tipoCambio) return { error: 'Falta el tipo de cambio para convertir los dólares' };
+  if (moneda === 'MXN' && deudaId && monedaDeuda(state.deudas[deudaId]) === 'USD' && !tipoCambio) return { error: 'Falta el tipo de cambio para cargar pesos a una tarjeta en dólares' };
+  try { localStorage.setItem('monedaGasto', moneda); } catch { /* sin almacenamiento local */ }
   return {
-    monto: round2(monto),
-    deudaId: root.querySelector('[name="tarjeta"]').value || null,
+    monto: round2(moneda === 'USD' ? original * tipoCambio : original), // siempre en pesos
+    montoOriginal: round2(original),
+    moneda,
+    tipoCambio,
+    deudaId,
     categoria: root.querySelector('[name="categoria"]').value,
     descripcion: root.querySelector('[name="descripcion"]').value.trim(),
-    fecha,
+    fecha: root.querySelector('[name="fecha"]').value || localISO(),
   };
 }
 
 function openGastoForm(id) {
   const g = id ? state.gastos[id] : null;
   const modal = renderModal(g ? 'Editar gasto' : 'Nuevo gasto', `
-    <div class="field"><label>Monto</label><input name="monto" type="number" inputmode="decimal" step="0.01" min="0" value="${g ? g.monto : ''}" placeholder="0.00" /></div>
+    <div class="field"><label>Monto</label>${camposMontoHtml(g)}</div>
     <div class="field"><label>¿En qué fue?</label><input name="descripcion" value="${esc(g?.descripcion || '')}" placeholder="Ej. Súper Walmart, Uber, cena" /></div>
     <div class="field"><label>Categoría</label><select name="categoria">${opcionesCategoriaHtml(g?.categoria)}</select></div>
     <div class="field"><label>Tarjeta</label><select name="tarjeta">${opcionesTarjetaHtml(g?.deudaId)}</select></div>
     <div class="field"><label>Fecha</label><input name="fecha" type="date" value="${g?.fecha || localISO()}" max="${localISO()}" /></div>
-    <p class="muted" style="font-size:11px;margin-bottom:10px;">Si eliges una tarjeta, el monto se suma a lo que debes en ella${g ? ' (y si cambias el monto o la tarjeta, se ajusta)' : ''}.</p>
+    <p class="muted" style="font-size:11px;margin-bottom:10px;">Si eliges una tarjeta, el monto se suma a lo que debes en ella, en la moneda de la tarjeta (un gasto en dólares con tarjeta mexicana suma su equivalente en pesos)${g ? '; si cambias el monto o la tarjeta, se ajusta' : ''}.</p>
     <button class="btn primary block" id="f-save">Guardar</button>
     ${g ? '<button class="btn danger block" id="f-delete" style="margin-top:8px;">Eliminar gasto</button>' : ''}
   `);
+  bindCamposMonto(modal);
   if (!g) setTimeout(() => modal.querySelector('[name="monto"]').focus(), 50);
   modal.querySelector('#f-save').addEventListener('click', () => {
     const datos = leerGastoDeForm(modal);
@@ -1597,7 +1684,7 @@ function openGastoForm(id) {
     });
   });
   modal.querySelector('#f-delete')?.addEventListener('click', () => {
-    if (!confirm(`¿Eliminar este gasto de ${fmtMoney(g.monto)}?${g.deudaId ? ' Se restará de la deuda de ' + nombreTarjetaDe(g.deudaId) + '.' : ''}`)) return;
+    if (!confirm(`¿Eliminar este gasto de ${g.moneda === 'USD' ? fmtUSD(g.montoOriginal) : fmtMoney(g.monto)}?${g.deudaId ? ' Se restará de la deuda de ' + nombreTarjetaDe(g.deudaId) + '.' : ''}`)) return;
     aplicarCambiosGastos([{ id, antes: g, despues: null }]).then(() => { toast('Gasto eliminado'); closeModal(); });
   });
 }
@@ -1665,6 +1752,17 @@ function initAsistente() {
     document.getElementById('asistente-chat').innerHTML = '';
   });
   renderAsistenteUso();
+}
+
+// Pide a la función de Netlify que actualice el tipo de cambio del día (una vez por carga).
+let tcRefrescando = false;
+async function refrescarTipoCambio() {
+  if (tcRefrescando || !auth.currentUser) return;
+  tcRefrescando = true;
+  try {
+    const token = await auth.currentUser.getIdToken();
+    await fetch('/api/tipo-cambio?hoy=' + localISO(), { headers: { Authorization: 'Bearer ' + token } });
+  } catch { /* se queda el último tipo de cambio guardado */ }
 }
 
 function renderAsistenteUso() {
@@ -1749,7 +1847,7 @@ async function asistenteEnviar() {
     if (data.tipo === 'gastos') {
       pensando.remove();
       mostrarPropuesta(data);
-      asistenteHist.push({ rol: 'assistant', texto: `${data.respuesta} (Propuse: ${data.gastos.map(g => `${g.descripcion} ${g.monto}`).join(', ')})` });
+      asistenteHist.push({ rol: 'assistant', texto: `${data.respuesta} (Propuse: ${data.gastos.map(g => `${g.descripcion} ${g.montoOriginal} ${g.moneda}`).join(', ')})` });
     } else {
       pensando.innerHTML = esc(data.respuesta);
       asistenteHist.push({ rol: 'assistant', texto: data.respuesta });
@@ -1774,11 +1872,11 @@ function mostrarPropuesta(data) {
     ${data.gastos.map((g, i) => `
       <div class="propuesta" data-i="${i}">
         <label style="display:flex;align-items:center;gap:6px;margin:0;color:var(--text);font-size:13px;"><input type="checkbox" name="incluir" checked style="width:auto;" /> Incluir</label>
+        <div style="margin-top:6px;">${camposMontoHtml({ ...g, tipoCambio: g.tipoCambio || data.tipoCambio })}</div>
         <div class="grid2">
-          <input name="monto" type="number" inputmode="decimal" step="0.01" value="${g.monto}" />
           <input name="fecha" type="date" value="${g.fecha}" max="${localISO()}" />
+          <input name="descripcion" value="${esc(g.descripcion)}" placeholder="¿En qué fue?" />
         </div>
-        <input name="descripcion" value="${esc(g.descripcion)}" style="margin-top:6px;" placeholder="¿En qué fue?" />
         <div class="grid2">
           <select name="categoria">${opcionesCategoriaHtml(g.categoria)}</select>
           <select name="tarjeta">${opcionesTarjetaHtml(g.deudaId)}</select>
@@ -1786,6 +1884,7 @@ function mostrarPropuesta(data) {
       </div>`).join('')}
     <button class="btn primary block" data-guardar style="margin-top:10px;">Guardar ${data.gastos.length === 1 ? 'gasto' : 'gastos'}</button>
   `;
+  el.querySelectorAll('.propuesta').forEach(bindCamposMonto);
   el.querySelector('[data-guardar]').addEventListener('click', () => {
     const cambios = [];
     for (const box of el.querySelectorAll('.propuesta')) {
@@ -1797,7 +1896,7 @@ function mostrarPropuesta(data) {
     if (!cambios.length) { toast('No seleccionaste ningún gasto'); return; }
     aplicarCambiosGastos(cambios).then(() => {
       const total = cambios.reduce((s, c) => s + c.despues.monto, 0);
-      el.innerHTML = `✓ Guardé ${cambios.length} gasto${cambios.length === 1 ? '' : 's'} por ${fmtMoney(total)}.`;
+      el.innerHTML = `✓ Guardé ${cambios.length} gasto${cambios.length === 1 ? '' : 's'} por ${fmtMoney(total)} en total (en pesos).`;
       gastosMes = mesDe(cambios[0].despues.fecha);
       renderGastos();
       toast('Gastos guardados');

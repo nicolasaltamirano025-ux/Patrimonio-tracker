@@ -11,6 +11,15 @@ export const fmtMXN = (n) => MXN.format(n || 0);
 
 const NOMBRES_MES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
 
+export const monedaDeuda = (d) => (d?.moneda === 'USD' ? 'USD' : 'MXN');
+
+// Un gasto siempre guarda `monto` en pesos (para sumar y comparar); si se pagó en
+// dólares guarda además moneda 'USD', montoOriginal y el tipoCambio usado.
+export function textoMontoGasto(g) {
+  if (g.moneda === 'USD') return `${g.monto.toFixed(2)} MXN (pagado US$${(g.montoOriginal ?? 0).toFixed(2)})`;
+  return `${g.monto.toFixed(2)} MXN`;
+}
+
 export function mesDe(fecha) { return String(fecha || '').slice(0, 7); } // 'YYYY-MM'
 
 export function mesAnterior(mes) {
@@ -41,17 +50,19 @@ export function resumenMes(gastos, mes, deudas) {
   const porTarjeta = {};
   let total = 0;
   let count = 0;
+  let totalUSD = 0;
   for (const g of Object.values(gastos || {})) {
     if (mesDe(g.fecha) !== mes || !(g.monto > 0)) continue;
     total += g.monto;
     count += 1;
+    if (g.moneda === 'USD') totalUSD += g.montoOriginal || 0;
     const cat = g.categoria || 'Otros';
     porCategoria[cat] = (porCategoria[cat] || 0) + g.monto;
     const tarjeta = nombreTarjeta(g.deudaId, deudas);
     porTarjeta[tarjeta] = (porTarjeta[tarjeta] || 0) + g.monto;
   }
   const ordenar = (o) => Object.entries(o).sort((a, b) => b[1] - a[1]);
-  return { mes, total, count, porCategoria: ordenar(porCategoria), porTarjeta: ordenar(porTarjeta) };
+  return { mes, total, count, totalUSD, porCategoria: ordenar(porCategoria), porTarjeta: ordenar(porTarjeta) };
 }
 
 // Texto compacto con los datos que el asistente necesita para contestar preguntas:
@@ -61,13 +72,14 @@ export function contextoGastos(gastos, deudas, hoy, { mesesResumen = 12, diasDet
   let mes = mesDe(hoy);
   const meses = [];
   for (let i = 0; i < mesesResumen; i++) { meses.push(mes); mes = mesAnterior(mes); }
-  lineas.push('RESUMEN POR MES (más reciente primero):');
+  lineas.push('RESUMEN POR MES (más reciente primero; todo convertido a pesos MXN):');
   for (const m of meses) {
     const r = resumenMes(gastos, m, deudas);
     if (!r.count) continue;
     const cats = r.porCategoria.map(([c, v]) => `${c} ${v.toFixed(2)}`).join('; ');
     const tarj = r.porTarjeta.map(([t, v]) => `${t} ${v.toFixed(2)}`).join('; ');
-    lineas.push(`- ${m}: total ${r.total.toFixed(2)} en ${r.count} gastos | por categoría: ${cats} | por tarjeta: ${tarj}`);
+    const usd = r.totalUSD ? ` (de eso, US$${r.totalUSD.toFixed(2)} se pagaron en dólares)` : '';
+    lineas.push(`- ${m}: total ${r.total.toFixed(2)} MXN${usd} en ${r.count} gastos | por categoría: ${cats} | por tarjeta: ${tarj}`);
   }
   if (lineas.length === 1) lineas.push('- (sin gastos registrados todavía)');
 
@@ -80,7 +92,7 @@ export function contextoGastos(gastos, deudas, hoy, { mesesResumen = 12, diasDet
     .slice(0, maxDetalle);
   lineas.push('', `DETALLE DE GASTOS DESDE ${desdeISO} (fecha | monto | categoría | tarjeta | descripción):`);
   for (const g of recientes) {
-    lineas.push(`${g.fecha} | ${g.monto.toFixed(2)} | ${g.categoria || 'Otros'} | ${nombreTarjeta(g.deudaId, deudas)} | ${(g.descripcion || '').slice(0, 80)}`);
+    lineas.push(`${g.fecha} | ${textoMontoGasto(g)} | ${g.categoria || 'Otros'} | ${nombreTarjeta(g.deudaId, deudas)} | ${(g.descripcion || '').slice(0, 80)}`);
   }
   if (!recientes.length) lineas.push('(ninguno)');
   return lineas.join('\n');
@@ -90,5 +102,5 @@ export function contextoGastos(gastos, deudas, hoy, { mesesResumen = 12, diasDet
 export function tarjetasDisponibles(deudas) {
   return Object.entries(deudas || {})
     .filter(([, d]) => !d.montoPendiente)
-    .map(([id, d]) => ({ id, nombre: d.institucion, saldo: d.montoTotal || 0, limite: d.limiteCredito || null }));
+    .map(([id, d]) => ({ id, nombre: d.institucion, moneda: monedaDeuda(d), saldo: d.montoTotal || 0, limite: d.limiteCredito || null }));
 }

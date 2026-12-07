@@ -19,6 +19,7 @@
 import admin from 'firebase-admin';
 import { resumenMes, mesAnterior, nombreMes, mesDe, fmtMXN, contextoGastos } from '../lib/gastos.js';
 import { llamarClaude } from '../lib/claude.js';
+import { tipoCambioUsuario } from '../lib/tipoCambio.js';
 
 function initAdmin() {
   if (admin.apps.length) return admin.app();
@@ -33,6 +34,10 @@ function initAdmin() {
 
 const MXN = new Intl.NumberFormat('es-MX', { style: 'currency', currency: 'MXN' });
 const fmtMoney = (n) => (n === null || n === undefined || Number.isNaN(n)) ? 'pendiente de confirmar' : MXN.format(n);
+// Montos de una deuda en su propia moneda (las tarjetas de EE.UU. tienen moneda 'USD').
+const fmtDeuda = (n, deuda) => (deuda?.moneda === 'USD' && n != null && !Number.isNaN(n))
+  ? 'US$' + n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+  : fmtMoney(n);
 
 function mexicoCityToday() {
   // El scheduler corre en UTC; convertimos a la fecha calendario de CDMX (UTC-6, sin horario de verano).
@@ -88,14 +93,17 @@ async function sendEmail({ to, subject, html }) {
   if (!res.ok) throw new Error(`Resend error ${res.status}: ${await res.text()}`);
 }
 
-function buildSummaryEmail(rendimientos, deudas) {
+function buildSummaryEmail(rendimientos, deudas, tc) {
   const totalRendimientos = Object.values(rendimientos || {}).reduce((s, c) => {
     if (c.tipo === 'grupo_colector') return s + Object.values(c.cuentas || {}).reduce((s2, sc) => s2 + sc.saldo, 0);
     return s + (c.saldo || 0);
   }, 0);
   const deudasArr = Object.values(deudas || {});
-  const totalDeudas = deudasArr.filter((d) => !d.montoPendiente).reduce((s, d) => s + (d.montoTotal || 0), 0);
-  const pendientes = deudasArr.filter((d) => d.montoPendiente).map((d) => d.institucion);
+  // Las deudas en dólares se convierten a pesos con el tipo de cambio del día; sin él, quedan fuera.
+  const enUSDsinTC = deudasArr.filter((d) => !d.montoPendiente && d.moneda === 'USD' && !tc?.usdMxn);
+  const totalDeudas = deudasArr.filter((d) => !d.montoPendiente && !enUSDsinTC.includes(d))
+    .reduce((s, d) => s + (d.montoTotal || 0) * (d.moneda === 'USD' ? tc.usdMxn : 1), 0);
+  const pendientes = deudasArr.filter((d) => d.montoPendiente).map((d) => d.institucion).concat(enUSDsinTC.map((d) => `${d.institucion} (en dólares, sin tipo de cambio)`));
   const html = `
     <h2>Resumen mensual de patrimonio</h2>
     <p><b>Rendimientos:</b> ${fmtMoney(totalRendimientos)}</p>
@@ -150,6 +158,7 @@ function buildGastosMensualEmail(gastos, deudas, mes, analisis) {
   const html = `
     <h2>Tus gastos de ${nombreMes(mes)}</h2>
     <p><b>Total:</b> ${fmtMXN(r.total)} en ${r.count} gasto${r.count === 1 ? '' : 's'}</p>
+    ${r.totalUSD ? `<p>De eso, US$${r.totalUSD.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} se pagaron en dólares (convertidos al tipo de cambio de cada día).</p>` : ''}
     ${comparacion}
     <h3>Por categoría</h3>
     <table>${filasHtml(r.porCategoria, r.total)}</table>
@@ -163,8 +172,8 @@ function buildGastosMensualEmail(gastos, deudas, mes, analisis) {
 function buildDebtAlert(deuda) {
   const html = `
     <h2>Recordatorio de pago — ${deuda.institucion}</h2>
-    <p>Monto: ${fmtMoney(deuda.montoTotal)}</p>
-    <p>Pago mensual: ${deuda.pagoMensualPendiente || deuda.pagoMensual == null ? 'no definido' : fmtMoney(deuda.pagoMensual)}</p>
+    <p>Monto: ${fmtDeuda(deuda.montoTotal, deuda)}</p>
+    <p>Pago mensual: ${deuda.pagoMensualPendiente || deuda.pagoMensual == null ? 'no definido' : fmtDeuda(deuda.pagoMensual, deuda)}</p>
     ${deuda.diaVencimiento ? `<p>Vence el día ${deuda.diaVencimiento}</p>` : ''}
   `;
   return { key: `deuda_${deuda.institucion}`, subject: `Patrimonio Tracker — Recordatorio: ${deuda.institucion}`, html };
@@ -196,8 +205,8 @@ function buildUsoAltoAlert(deuda, id, pct) {
   const exceso = deuda.montoTotal - deuda.limiteCredito * UMBRAL_USO;
   const html = `
     <h2>${deuda.institucion} pasó el 30% de su límite</h2>
-    <p>Uso actual: <b>${(pct * 100).toFixed(1)}%</b> — ${fmtMoney(deuda.montoTotal)} de ${fmtMoney(deuda.limiteCredito)}.</p>
-    <p>Para volver a 30% necesitas bajarla ${fmtMoney(exceso)}. Arriba de 30% de uso ya pesa en tu historial de buró.</p>
+    <p>Uso actual: <b>${(pct * 100).toFixed(1)}%</b> — ${fmtDeuda(deuda.montoTotal, deuda)} de ${fmtDeuda(deuda.limiteCredito, deuda)}.</p>
+    <p>Para volver a 30% necesitas bajarla ${fmtDeuda(exceso, deuda)}. Arriba de 30% de uso ya pesa en tu historial de crédito.</p>
   `;
   return { key: `uso30_${id}`, subject: `Patrimonio Tracker — ${deuda.institucion} pasó el 30% de su límite`, html };
 }
@@ -358,7 +367,11 @@ async function processUser(app, db, uid, today, dayOfMonth) {
   const alerts = [];
   const topeUpdates = {};
 
-  if (dayOfMonth === 7) alerts.push(buildSummaryEmail(rendimientos, deudas));
+  if (dayOfMonth === 7) {
+    const tieneUSD = Object.values(deudas).some((d) => d.moneda === 'USD');
+    const tc = tieneUSD ? await tipoCambioUsuario(db, uid, today).catch(() => null) : null;
+    alerts.push(buildSummaryEmail(rendimientos, deudas, tc));
+  }
 
   if (dayOfMonth === 1) {
     const mes = mesAnterior(mesDe(today));

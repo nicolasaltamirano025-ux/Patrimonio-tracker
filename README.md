@@ -183,6 +183,13 @@ Pestaña **Gastos**: registra cada gasto con monto, en qué fue, categoría, tar
 - Las categorías se editan con el botón **Categorías**; renombrar una actualiza los gastos que ya la usan.
 - El día 1 de cada mes llega un correo con los gastos del mes anterior por categoría y tarjeta (si hubo gastos), más un análisis breve con IA si el asistente está activado.
 
+## Dólares y pesos (vives en EE.UU.)
+- Cada **gasto** se captura en su moneda original (US$ o pesos). Se guarda el monto original, el tipo de cambio de ese día y su equivalente en pesos (`monto`), que es lo que usan los resúmenes. La app recuerda la última moneda que usaste.
+- Cada **tarjeta** puede ser en pesos (mexicana) o en dólares (de EE.UU.); se elige en Editar → Moneda de la tarjeta. Un gasto se suma a la tarjeta **en la moneda de la tarjeta**: US$50 con Nu suma su equivalente en pesos; US$50 con una tarjeta de EE.UU. suma 50 dólares; pesos cargados a una tarjeta en dólares se convierten.
+- El patrimonio neto, el uso total de crédito y el resumen del día 7 convierten a pesos las deudas en dólares con el tipo de cambio del día.
+- **Tipo de cambio:** lo consulta `netlify/functions/tipo-cambio.js` (`/api/tipo-cambio`) una vez al día al abrir la app (también el asistente y el cron cuando lo necesitan) y lo guarda en `patrimonio/{uid}/tipoCambio`. Fuente: Frankfurter (tipos de referencia del Banco Central Europeo, sin API key), con open.er-api.com de respaldo. Es el tipo de referencia de mercado: el que te cobra tu banco puede variar un poco y llevar comisión; en cada gasto puedes corregirlo antes de guardar.
+- El asistente sabe que vives en EE.UU.: distingue dólares de pesos por contexto, lee recibos gringos (sales tax, propina escrita a mano, fechas MES/DÍA, "VISA ****1234"), conoce comercios de EE.UU. y de México, y entiende spanglish.
+
 ## Asistente con IA (Claude)
 En la pestaña Gastos. Le puedes:
 - **Escribir** un gasto: "gasté 350 en el súper con la Nu y 120 de Uber con BBVA".
