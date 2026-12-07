@@ -122,6 +122,7 @@ patrimonio/
         institucion, montoTotal, montoPendiente, pagoMensual, pagoMensualPendiente,
         diaCorte, diaVencimiento, diaNotificacion, cuentaRendimientoVinculadaId, notas
         limiteCredito                   # opcional: límite total de la tarjeta, para la barra de uso
+        moneda                          # "USD" si es tarjeta de EE.UU. (montos en dólares); sin valor = pesos
         usoAlto30Notificado             # interno: ya se avisó que pasó el 30% (se limpia al bajar)
     movimientos/       # historial combinado, editable/eliminable
     snapshots/          # {fecha, totalRendimientos, totalDeudas, patrimonioNeto} — uno por día, alimenta la gráfica y la tendencia
@@ -129,7 +130,9 @@ patrimonio/
     crecimiento/        # { ultimaFechaAplicada } — guardia interna, evita crecer los saldos dos veces el mismo día
     alertsLog/{fecha}/{clave}: true   # evita reenviar la misma alerta el mismo día
     gastos/
-      {id}/ { fecha, monto, deudaId|null, categoria, descripcion, ts, origen: "manual"|"asistente" }
+      {id}/ { fecha, monto (siempre en pesos), moneda: "USD"|"MXN", montoOriginal, tipoCambio,
+              deudaId|null, categoria, descripcion, ts, origen: "manual"|"asistente" }
+    tipoCambio: { usdMxn, actualizado, fechaFuente, fuente, ts }   # USD→MXN del día, lo escriben las funciones
     categorias: ["Comida", "Súper", ...]   # editable desde la app; si no existe se usa la lista por defecto
     asistenteUso/{YYYY-MM}/ { llamadas, inputTokens, outputTokens, costoUSD }   # lo escribe la función del asistente
 ```
