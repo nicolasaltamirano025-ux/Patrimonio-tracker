@@ -169,6 +169,23 @@
     <p class="muted" style="font-size:11px;margin-top:8px;">Se acredita solo, todos los días a las 6am hora CDMX, con base en tus saldos y tasas actuales.</p>
   </div>
 
+  <div class="card" id="asistente-card">
+    <div class="row">
+      <h2>🤖 Asistente</h2>
+      <span class="muted" id="asistente-uso" style="font-size:11px;"></span>
+    </div>
+    <p class="muted" style="font-size:12px;margin-top:4px;">Cuéntame cualquier movimiento —un gasto, un pago de tarjeta, una inversión, una transferencia, un saldo nuevo— mándame la foto de un recibo, o pregúntame lo que quieras de tu dinero.</p>
+    <div id="asistente-chat" class="stack" style="margin-top:10px;"></div>
+    <div id="asistente-foto-preview" class="foto-preview hidden" style="margin-top:10px;"></div>
+    <textarea id="asistente-input" rows="2" style="margin-top:10px;" placeholder="Ej. &quot;pagué 3 mil a la Nu desde Revolut&quot;"></textarea>
+    <div class="btn-row" style="margin-top:8px;align-items:center;">
+      <label class="btn sm file-btn" for="asistente-foto">📷 Foto</label>
+      <input type="file" id="asistente-foto" accept="image/*" class="hidden" />
+      <button class="btn sm ghost" id="asistente-limpiar">Limpiar</button>
+      <button class="btn sm primary" id="asistente-enviar" style="margin-left:auto;">Enviar</button>
+    </div>
+  </div>
+
   <div class="tabs">
     <button class="tab active" data-tab="rendimientos">Rendimientos</button>
     <button class="tab" data-tab="deudas">Deudas</button>
@@ -203,23 +220,6 @@
 
   <!-- GASTOS -->
   <div id="tab-gastos" class="hidden">
-    <div class="card" id="asistente-card">
-      <div class="row">
-        <h2>🤖 Asistente</h2>
-        <span class="muted" id="asistente-uso" style="font-size:11px;"></span>
-      </div>
-      <p class="muted" style="font-size:12px;margin-top:4px;">Dime qué gastaste, mándame la foto de un ticket, o pregúntame en qué se está yendo tu dinero.</p>
-      <div id="asistente-chat" class="stack" style="margin-top:10px;"></div>
-      <div id="asistente-foto-preview" class="foto-preview hidden" style="margin-top:10px;"></div>
-      <textarea id="asistente-input" rows="2" style="margin-top:10px;" placeholder="Ej. &quot;gasté 350 en el súper con la Nu&quot;"></textarea>
-      <div class="btn-row" style="margin-top:8px;align-items:center;">
-        <label class="btn sm file-btn" for="asistente-foto">📷 Foto</label>
-        <input type="file" id="asistente-foto" accept="image/*" class="hidden" />
-        <button class="btn sm ghost" id="asistente-limpiar">Limpiar</button>
-        <button class="btn sm primary" id="asistente-enviar" style="margin-left:auto;">Enviar</button>
-      </div>
-    </div>
-
     <div class="row" style="margin-bottom:8px;">
       <h2>Gastos</h2>
       <div class="btn-row">
@@ -1844,10 +1844,10 @@ async function asistenteEnviar() {
     if (data.error) throw new Error(data.error);
 
     asistenteHist.push({ rol: 'user', texto: texto || '[foto de un comprobante]' });
-    if (data.tipo === 'gastos') {
+    if (data.tipo === 'operaciones') {
       pensando.remove();
-      mostrarPropuesta(data);
-      asistenteHist.push({ rol: 'assistant', texto: `${data.respuesta} (Propuse: ${data.gastos.map(g => `${g.descripcion} ${g.montoOriginal} ${g.moneda}`).join(', ')})` });
+      mostrarOperaciones(data);
+      asistenteHist.push({ rol: 'assistant', texto: `${data.respuesta} (Propuse: ${data.operaciones.map(o => `${o.tipo} ${o.monto} ${o.moneda}`).join(', ')})` });
     } else {
       pensando.innerHTML = esc(data.respuesta);
       asistenteHist.push({ rol: 'assistant', texto: data.respuesta });
@@ -1863,43 +1863,280 @@ async function asistenteEnviar() {
   }
 }
 
-// Muestra los gastos que propuso la IA, editables, para confirmarlos.
-function mostrarPropuesta(data) {
+/* ========================= OPERACIONES DEL ASISTENTE ======================
+   El asistente propone operaciones (ver netlify/lib/operaciones.js); aquí se
+   muestran editables y, al confirmar, se aplican todas en UNA escritura.
+   Cuentas: "id" o "grupoId/subId" para las subcuentas de Klar.
+   ======================================================================== */
+const OP_TITULOS = {
+  gasto: '💳 Gasto', pago_tarjeta: '✅ Pago de tarjeta', deposito: '📈 Depósito / inversión', retiro: '📉 Retiro',
+  transferencia: '🔁 Transferencia entre cuentas', saldo_cuenta: '✏️ Saldo actual de una cuenta', saldo_tarjeta: '✏️ Saldo actual de una tarjeta',
+  nueva_cuenta: '🆕 Nueva cuenta de inversión', nueva_tarjeta: '🆕 Nueva tarjeta',
+};
+
+function cuentasOperables() {
+  const out = [];
+  for (const [id, c] of Object.entries(state.rendimientos)) {
+    if (c.tipo === 'grupo_colector') {
+      for (const [sub, sc] of Object.entries(c.cuentas || {})) out.push({ key: `${id}/${sub}`, nombre: sc.nombre || `${c.nombre} ${sub}` });
+    } else out.push({ key: id, nombre: c.nombre });
+  }
+  return out.sort((a, b) => a.nombre.localeCompare(b.nombre));
+}
+const rutaSaldoCuenta = (key) => { const [id, sub] = key.split('/'); return sub ? `rendimientos/${id}/cuentas/${sub}/saldo` : `rendimientos/${id}/saldo`; };
+const nombreCuenta = (key) => cuentasOperables().find(c => c.key === key)?.nombre || key;
+const leerRuta = (rel) => rel.split('/').reduce((o, k) => (o == null ? undefined : o[k]), state);
+
+function opcionesCuentaOpHtml(sel, vacio) {
+  return (vacio ? `<option value="">${vacio}</option>` : '') +
+    cuentasOperables().map(c => `<option value="${c.key}" ${c.key === sel ? 'selected' : ''}>${esc(c.nombre)}</option>`).join('');
+}
+function opcionesTarjetaOpHtml(sel, { incluirPendientes = false } = {}) {
+  return Object.entries(state.deudas)
+    .filter(([, d]) => incluirPendientes || !d.montoPendiente)
+    .sort((a, b) => a[1].institucion.localeCompare(b[1].institucion))
+    .map(([id, d]) => `<option value="${id}" ${id === sel ? 'selected' : ''}>${esc(d.institucion)}${monedaDeuda(d) === 'USD' ? ' (USD)' : ''}</option>`).join('');
+}
+
+// Convierte entre pesos y dólares; null si hace falta tipo de cambio y no hay.
+function convertir(monto, de, a, tc) {
+  if (de === a) return monto;
+  if (!tc) return null;
+  return de === 'USD' ? round2(monto * tc) : round2(monto / tc);
+}
+
+function campo(label, html) { return `<div style="margin-top:6px;"><label style="margin-bottom:2px;">${label}</label>${html}</div>`; }
+
+function opCamposHtml(op, data) {
+  const conTC = { ...op, montoOriginal: op.monto, tipoCambio: op.tipoCambio || data.tipoCambio };
+  const fecha = `<input name="fecha" type="date" value="${op.fecha || localISO()}" max="${localISO()}" />`;
+  switch (op.tipo) {
+    case 'gasto':
+      return `<div style="margin-top:6px;">${camposMontoHtml(conTC)}</div>
+        <div class="grid2">${fecha}<input name="descripcion" value="${esc(op.descripcion)}" placeholder="¿En qué fue?" /></div>
+        <div class="grid2"><select name="categoria">${opcionesCategoriaHtml(op.categoria)}</select><select name="tarjeta">${opcionesTarjetaHtml(op.tarjetaId)}</select></div>`;
+    case 'pago_tarjeta':
+      return campo('Tarjeta', `<select name="tarjeta">${opcionesTarjetaOpHtml(op.tarjetaId)}</select>`) +
+        campo('Monto pagado', camposMontoHtml(conTC)) +
+        campo('Salió de', `<select name="cuenta">${opcionesCuentaOpHtml(op.cuentaId, 'Fuera de la app (débito, banco de EE.UU., etc.)')}</select>`) +
+        campo('Fecha', fecha);
+    case 'deposito':
+    case 'retiro':
+      return campo('Cuenta', `<select name="cuenta">${opcionesCuentaOpHtml(op.cuentaId)}</select>`) +
+        campo('Monto', camposMontoHtml(conTC)) +
+        `<div class="grid2">${fecha}<input name="descripcion" value="${esc(op.descripcion)}" placeholder="Nota (opcional)" /></div>`;
+    case 'transferencia':
+      return `<div class="grid2"><div><label>De</label><select name="cuenta">${opcionesCuentaOpHtml(op.cuentaId)}</select></div><div><label>A</label><select name="cuentaDestino">${opcionesCuentaOpHtml(op.cuentaDestinoId)}</select></div></div>` +
+        campo('Monto', camposMontoHtml(conTC)) + campo('Fecha', fecha);
+    case 'saldo_cuenta':
+      return campo('Cuenta', `<select name="cuenta">${opcionesCuentaOpHtml(op.cuentaId)}</select>`) +
+        campo('Saldo actual (pesos)', `<input name="monto" type="number" inputmode="decimal" step="0.01" min="0" value="${op.monto}" />`);
+    case 'saldo_tarjeta':
+      return campo('Tarjeta', `<select name="tarjeta">${opcionesTarjetaOpHtml(op.tarjetaId, { incluirPendientes: true })}</select>`) +
+        campo('Saldo actual (en la moneda de la tarjeta)', `<input name="monto" type="number" inputmode="decimal" step="0.01" min="0" value="${op.monto}" />`);
+    case 'nueva_cuenta':
+      return campo('Nombre', `<input name="nombre" value="${esc(op.nombre)}" />`) +
+        `<div class="grid2"><div><label>Saldo inicial (pesos)</label><input name="monto" type="number" inputmode="decimal" step="0.01" min="0" value="${op.monto}" /></div>
+         <div><label>Tasa anual %</label><input name="tasa" type="number" inputmode="decimal" step="0.01" min="0" value="${op.tasaAnualPct || ''}" /></div></div>`;
+    case 'nueva_tarjeta':
+      return campo('Nombre', `<input name="nombre" value="${esc(op.nombre)}" />`) +
+        `<div class="grid2"><div><label>Debe hoy</label><input name="monto" type="number" inputmode="decimal" step="0.01" min="0" value="${op.monto}" /></div>
+         <div><label>Moneda</label><select name="moneda"><option value="USD" ${op.moneda === 'USD' ? 'selected' : ''}>Dólares (EE.UU.)</option><option value="MXN" ${op.moneda === 'MXN' ? 'selected' : ''}>Pesos (México)</option></select></div></div>
+         <div class="grid2"><div><label>Límite</label><input name="limite" type="number" inputmode="decimal" step="0.01" min="0" value="${op.limiteCredito || ''}" /></div>
+         <div class="grid2" style="margin-top:0;"><div><label>Corte</label><input name="corte" type="number" min="1" max="31" value="${op.diaCorte || ''}" /></div><div><label>Vence</label><input name="venc" type="number" min="1" max="31" value="${op.diaVencimiento || ''}" /></div></div></div>`;
+    default:
+      return '';
+  }
+}
+
+// Lee monto + moneda + tipo de cambio de los campos compartidos con el formulario de gastos.
+function leerCamposMonto(box) {
+  const original = parseFloat(box.querySelector('[name="monto"]').value);
+  if (Number.isNaN(original) || original <= 0) return { error: 'Ingresa un monto válido' };
+  const moneda = box.querySelector('[name="moneda"]').value === 'MXN' ? 'MXN' : 'USD';
+  const tcRaw = parseFloat(box.querySelector('[name="tc"]')?.value);
+  return { original: round2(original), moneda, tc: tcRaw > 0 ? tcRaw : tcActual() };
+}
+
+function leerOperacion(box) {
+  const tipo = box.dataset.tipo;
+  const v = (n) => box.querySelector(`[name="${n}"]`)?.value ?? '';
+  const num = (n) => parseFloat(v(n));
+  const fecha = v('fecha') || localISO();
+  switch (tipo) {
+    case 'gasto': {
+      const g = leerGastoDeForm(box);
+      return g.error ? g : { tipo, gasto: g };
+    }
+    case 'pago_tarjeta': {
+      const m = leerCamposMonto(box); if (m.error) return m;
+      const deuda = state.deudas[v('tarjeta')];
+      if (!deuda) return { error: 'Elige la tarjeta' };
+      const enTarjeta = convertir(m.original, m.moneda, monedaDeuda(deuda), m.tc);
+      const enPesos = convertir(m.original, m.moneda, 'MXN', m.tc);
+      if (enTarjeta === null || (v('cuenta') && enPesos === null)) return { error: 'Falta el tipo de cambio' };
+      return { tipo, tarjetaId: v('tarjeta'), cuentaId: v('cuenta') || null, enTarjeta, enPesos, ...m, fecha };
+    }
+    case 'deposito':
+    case 'retiro': {
+      const m = leerCamposMonto(box); if (m.error) return m;
+      const enPesos = convertir(m.original, m.moneda, 'MXN', m.tc);
+      if (enPesos === null) return { error: 'Falta el tipo de cambio' };
+      if (!v('cuenta')) return { error: 'Elige la cuenta' };
+      return { tipo, cuentaId: v('cuenta'), enPesos, ...m, fecha, descripcion: v('descripcion').trim() };
+    }
+    case 'transferencia': {
+      const m = leerCamposMonto(box); if (m.error) return m;
+      if (v('cuenta') === v('cuentaDestino')) return { error: 'La cuenta de origen y la de destino son la misma' };
+      const enPesos = convertir(m.original, m.moneda, 'MXN', m.tc);
+      if (enPesos === null) return { error: 'Falta el tipo de cambio' };
+      return { tipo, cuentaId: v('cuenta'), cuentaDestinoId: v('cuentaDestino'), enPesos, ...m, fecha };
+    }
+    case 'saldo_cuenta':
+    case 'saldo_tarjeta': {
+      const monto = num('monto');
+      if (Number.isNaN(monto) || monto < 0) return { error: 'Ingresa el saldo' };
+      return tipo === 'saldo_cuenta' ? { tipo, cuentaId: v('cuenta'), monto: round2(monto) } : { tipo, tarjetaId: v('tarjeta'), monto: round2(monto) };
+    }
+    case 'nueva_cuenta': {
+      const monto = num('monto');
+      if (!v('nombre').trim()) return { error: 'Falta el nombre de la cuenta' };
+      if (Number.isNaN(monto) || monto < 0) return { error: 'Ingresa el saldo inicial' };
+      return { tipo, nombre: v('nombre').trim(), monto: round2(monto), tasaAnual: (num('tasa') || 0) / 100 };
+    }
+    case 'nueva_tarjeta': {
+      const monto = num('monto');
+      if (!v('nombre').trim()) return { error: 'Falta el nombre de la tarjeta' };
+      if (Number.isNaN(monto) || monto < 0) return { error: 'Ingresa cuánto debes (0 si es nueva)' };
+      const dia = (n) => { const d = parseInt(v(n), 10); return d >= 1 && d <= 31 ? d : null; };
+      return { tipo, nombre: v('nombre').trim(), monto: round2(monto), moneda: v('moneda') === 'USD' ? 'USD' : 'MXN', limite: num('limite') > 0 ? round2(num('limite')) : null, diaCorte: dia('corte'), diaVencimiento: dia('venc') };
+    }
+    default:
+      return { error: 'Operación desconocida' };
+  }
+}
+
+// Aplica las operaciones en orden sobre una copia de trabajo de los saldos y escribe
+// todo junto (si dos operaciones tocan la misma cuenta, se encadenan bien).
+function aplicarOperaciones(ops) {
+  const valores = {}, extra = {}, logs = [], resumen = [];
+  const val = (rel) => (rel in valores ? valores[rel] : (leerRuta(rel) || 0));
+  const set = (rel, n) => { valores[rel] = round2(n); };
+  const deudaPath = (id) => `deudas/${id}/montoTotal`;
+  for (const op of ops) {
+    switch (op.tipo) {
+      case 'gasto': {
+        const g = { ...op.gasto, ts: Date.now(), origen: 'asistente' };
+        extra[`gastos/${uid()}`] = g;
+        const deuda = state.deudas[g.deudaId];
+        if (deuda && !deuda.montoPendiente) {
+          const antes = val(deudaPath(g.deudaId));
+          set(deudaPath(g.deudaId), Math.max(0, antes + (montoParaTarjeta(g, deuda) || 0)));
+          logs.push({ tipo: 'gasto', refId: g.deudaId, nombre: deuda.institucion, campo: 'monto', valorAnterior: antes, valorNuevo: valores[deudaPath(g.deudaId)], nota: `Gasto: ${g.descripcion || g.categoria}` });
+        }
+        resumen.push(`gasto ${g.moneda === 'USD' ? fmtUSD(g.montoOriginal) : fmtMoney(g.monto)}`);
+        break;
+      }
+      case 'pago_tarjeta': {
+        const deuda = state.deudas[op.tarjetaId];
+        const antes = val(deudaPath(op.tarjetaId));
+        set(deudaPath(op.tarjetaId), Math.max(0, antes - op.enTarjeta));
+        let nota = `Pago: ${fmtMon(op.original, op.moneda)}`;
+        if (op.cuentaId) {
+          const ruta = rutaSaldoCuenta(op.cuentaId);
+          set(ruta, Math.max(0, val(ruta) - op.enPesos));
+          nota += ` (salió de ${nombreCuenta(op.cuentaId)})`;
+        }
+        logs.push({ tipo: 'pago_vinculado', refId: op.tarjetaId, nombre: deuda.institucion, campo: 'monto', valorAnterior: antes, valorNuevo: valores[deudaPath(op.tarjetaId)], nota });
+        resumen.push(`pago a ${deuda.institucion}`);
+        break;
+      }
+      case 'deposito':
+      case 'retiro': {
+        const ruta = rutaSaldoCuenta(op.cuentaId);
+        const antes = val(ruta);
+        set(ruta, op.tipo === 'deposito' ? antes + op.enPesos : Math.max(0, antes - op.enPesos));
+        logs.push({ tipo: 'rendimiento', refId: op.cuentaId, nombre: nombreCuenta(op.cuentaId), campo: 'saldo', valorAnterior: antes, valorNuevo: valores[ruta],
+          nota: `${op.tipo === 'deposito' ? 'Depósito' : 'Retiro'}: ${fmtMon(op.original, op.moneda)}${op.descripcion ? ' — ' + op.descripcion : ''}` });
+        resumen.push(`${op.tipo === 'deposito' ? 'depósito a' : 'retiro de'} ${nombreCuenta(op.cuentaId)}`);
+        break;
+      }
+      case 'transferencia': {
+        const de = rutaSaldoCuenta(op.cuentaId), a = rutaSaldoCuenta(op.cuentaDestinoId);
+        set(de, Math.max(0, val(de) - op.enPesos));
+        set(a, val(a) + op.enPesos);
+        logs.push({ tipo: 'rendimiento', refId: op.cuentaId, nombre: `${nombreCuenta(op.cuentaId)} → ${nombreCuenta(op.cuentaDestinoId)}`, campo: 'saldo', nota: `Transferencia: ${fmtMoney(op.enPesos)}` });
+        resumen.push(`transferencia a ${nombreCuenta(op.cuentaDestinoId)}`);
+        break;
+      }
+      case 'saldo_cuenta': {
+        const ruta = rutaSaldoCuenta(op.cuentaId);
+        const antes = val(ruta);
+        set(ruta, op.monto);
+        logs.push({ tipo: 'rendimiento', refId: op.cuentaId, nombre: nombreCuenta(op.cuentaId), campo: 'saldo', valorAnterior: antes, valorNuevo: op.monto, nota: 'Saldo actualizado con el asistente' });
+        resumen.push(`saldo de ${nombreCuenta(op.cuentaId)}`);
+        break;
+      }
+      case 'saldo_tarjeta': {
+        const deuda = state.deudas[op.tarjetaId];
+        const antes = deuda.montoPendiente ? null : val(deudaPath(op.tarjetaId));
+        set(deudaPath(op.tarjetaId), op.monto);
+        if (deuda.montoPendiente) extra[`deudas/${op.tarjetaId}/montoPendiente`] = false;
+        logs.push({ tipo: 'deuda', refId: op.tarjetaId, nombre: deuda.institucion, campo: 'monto', valorAnterior: antes, valorNuevo: op.monto, nota: 'Saldo actualizado con el asistente' });
+        resumen.push(`saldo de ${deuda.institucion}`);
+        break;
+      }
+      case 'nueva_cuenta': {
+        const id = uid();
+        extra[`rendimientos/${id}`] = { tipo: 'simple', nombre: op.nombre, saldo: op.monto, tasaAnual: op.tasaAnual, actualizadoEn: Date.now() };
+        logs.push({ tipo: 'rendimiento', refId: id, nombre: op.nombre, campo: 'saldo', valorAnterior: null, valorNuevo: op.monto, nota: 'Cuenta nueva' });
+        resumen.push(`cuenta nueva ${op.nombre}`);
+        break;
+      }
+      case 'nueva_tarjeta': {
+        const id = uid();
+        extra[`deudas/${id}`] = { institucion: op.nombre, montoTotal: op.monto, montoPendiente: false, limiteCredito: op.limite, moneda: op.moneda === 'USD' ? 'USD' : null,
+          diaCorte: op.diaCorte, diaVencimiento: op.diaVencimiento, pagoMensual: null, pagoMensualPendiente: true, notas: '' };
+        logs.push({ tipo: 'deuda', refId: id, nombre: op.nombre, campo: 'monto', valorAnterior: null, valorNuevo: op.monto, nota: 'Tarjeta nueva' });
+        resumen.push(`tarjeta nueva ${op.nombre}`);
+        break;
+      }
+    }
+  }
+  const updates = {};
+  for (const [rel, n] of Object.entries(valores)) updates[pRoot(rel)] = n;
+  for (const [rel, x] of Object.entries(extra)) updates[pRoot(rel)] = x;
+  return db.ref().update(updates).then(() => Promise.all(logs.map(logMovimiento))).then(() => resumen);
+}
+
+// Muestra las operaciones que propuso la IA, editables, para confirmarlas.
+function mostrarOperaciones(data) {
   const el = agregarMensajeChat('bot', '');
   el.style.whiteSpace = 'normal';
   el.innerHTML = `
     ${data.respuesta ? `<div style="margin-bottom:4px;">${esc(data.respuesta)}</div>` : ''}
-    ${data.gastos.map((g, i) => `
-      <div class="propuesta" data-i="${i}">
-        <label style="display:flex;align-items:center;gap:6px;margin:0;color:var(--text);font-size:13px;"><input type="checkbox" name="incluir" checked style="width:auto;" /> Incluir</label>
-        <div style="margin-top:6px;">${camposMontoHtml({ ...g, tipoCambio: g.tipoCambio || data.tipoCambio })}</div>
-        <div class="grid2">
-          <input name="fecha" type="date" value="${g.fecha}" max="${localISO()}" />
-          <input name="descripcion" value="${esc(g.descripcion)}" placeholder="¿En qué fue?" />
-        </div>
-        <div class="grid2">
-          <select name="categoria">${opcionesCategoriaHtml(g.categoria)}</select>
-          <select name="tarjeta">${opcionesTarjetaHtml(g.deudaId)}</select>
-        </div>
+    ${data.operaciones.map((op, i) => `
+      <div class="propuesta" data-i="${i}" data-tipo="${op.tipo}">
+        <label style="display:flex;align-items:center;gap:6px;margin:0;color:var(--text);font-size:13px;font-weight:600;"><input type="checkbox" name="incluir" checked style="width:auto;" /> ${OP_TITULOS[op.tipo] || op.tipo}</label>
+        ${opCamposHtml(op, data)}
       </div>`).join('')}
-    <button class="btn primary block" data-guardar style="margin-top:10px;">Guardar ${data.gastos.length === 1 ? 'gasto' : 'gastos'}</button>
+    <button class="btn primary block" data-guardar style="margin-top:10px;">Confirmar ${data.operaciones.length === 1 ? 'operación' : `${data.operaciones.length} operaciones`}</button>
   `;
-  el.querySelectorAll('.propuesta').forEach(bindCamposMonto);
+  el.querySelectorAll('.propuesta').forEach(box => { if (box.querySelector('[name="tc"]')) bindCamposMonto(box); });
   el.querySelector('[data-guardar]').addEventListener('click', () => {
-    const cambios = [];
+    const ops = [];
     for (const box of el.querySelectorAll('.propuesta')) {
       if (!box.querySelector('[name="incluir"]').checked) continue;
-      const datos = leerGastoDeForm(box);
-      if (datos.error) { toast(datos.error); return; }
-      cambios.push({ id: uid(), antes: null, despues: { ...datos, ts: Date.now(), origen: 'asistente' } });
+      const op = leerOperacion(box);
+      if (op.error) { toast(`${OP_TITULOS[box.dataset.tipo]}: ${op.error}`); return; }
+      ops.push(op);
     }
-    if (!cambios.length) { toast('No seleccionaste ningún gasto'); return; }
-    aplicarCambiosGastos(cambios).then(() => {
-      const total = cambios.reduce((s, c) => s + c.despues.monto, 0);
-      el.innerHTML = `✓ Guardé ${cambios.length} gasto${cambios.length === 1 ? '' : 's'} por ${fmtMoney(total)} en total (en pesos).`;
-      gastosMes = mesDe(cambios[0].despues.fecha);
-      renderGastos();
-      toast('Gastos guardados');
+    if (!ops.length) { toast('No seleccionaste ninguna operación'); return; }
+    aplicarOperaciones(ops).then((resumen) => {
+      el.innerHTML = `✓ Listo: ${esc(resumen.join(', '))}.`;
+      const gasto = ops.find(o => o.tipo === 'gasto');
+      if (gasto) { gastosMes = mesDe(gasto.gasto.fecha); renderGastos(); }
+      toast('Operaciones guardadas');
     });
   });
 }

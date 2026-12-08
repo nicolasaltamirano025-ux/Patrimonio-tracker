@@ -194,15 +194,30 @@ Pestaña **Gastos**: registra cada gasto con monto, en qué fue, categoría, tar
 - El asistente sabe que vives en EE.UU.: distingue dólares de pesos por contexto, lee recibos gringos (sales tax, propina escrita a mano, fechas MES/DÍA, "VISA ****1234"), conoce comercios de EE.UU. y de México, y entiende spanglish.
 
 ## Asistente con IA (Claude)
-En la pestaña Gastos. Le puedes:
-- **Escribir** un gasto: "gasté 350 en el súper con la Nu y 120 de Uber con BBVA".
+Arriba de las pestañas (sirve para toda la app). Entiende cualquier operación y te la propone para confirmar:
+
+| Le dices | Propone |
+|---|---|
+| "gasté 40 dlls en Target con Chase", foto de un recibo | **Gasto** (se suma a la tarjeta) |
+| "pagué 3 mil a la Nu desde Revolut", "liquidé la BBVA" | **Pago de tarjeta** (baja la deuda y, si dices de dónde salió, resta de esa cuenta) |
+| "le metí 10 mil a Klar 2", "invertí 5 mil en Uala" | **Depósito / inversión** en una cuenta existente |
+| "saqué 2 mil de Uala" | **Retiro** |
+| "pasé 5 mil de Uala a Revolut" | **Transferencia** entre cuentas |
+| "mi Revolut ya tiene 25,300" | **Saldo actual de una cuenta** |
+| "la BBVA ya trae 4,500", "la Claro debe 3,200" | **Saldo actual de una tarjeta** (también confirma una pendiente) |
+| "abrí una cuenta en Mercado Pago con 10 mil al 14%" | **Cuenta nueva** |
+| "me aprobaron una Discover de 1,500 dlls, corta el 20" | **Tarjeta nueva** |
+
+Un mensaje puede traer varias operaciones. Cada una aparece en una tarjeta editable con casilla para incluirla o no; al confirmar se aplican todas juntas (en orden) y cada una queda en el Historial. Las subcuentas de Klar se manejan por separado. El esquema, las instrucciones y la validación viven en `netlify/lib/operaciones.js`; la app las aplica en `aplicarOperaciones` (index.html).
+
+También le puedes:
 - **Mandar la foto** de un ticket o comprobante (la app la reduce antes de subirla).
-- **Preguntar**: "¿en qué se me está yendo el dinero?", "¿cuánto llevo este mes vs el pasado?", "¿qué tarjeta me conviene usar?" (considera tu uso de línea y el 30%). Recuerda la conversación para preguntas de seguimiento hasta que pulses Limpiar.
+- **Preguntar** de cualquier parte de tus finanzas: "¿en qué se me está yendo el dinero?", "¿cuánto llevo este mes vs el pasado?", "¿qué tarjeta me conviene usar?" (considera el 30% y la fecha de corte), "¿dónde me conviene meter 10 mil?" (compara tasas y respeta topes), "¿cuánto le he pagado a la Nu?" (lee tus últimos movimientos). Recuerda la conversación para preguntas de seguimiento hasta que pulses Limpiar.
 - **Analizar** un mes con el botón 🤖 Analizar del resumen.
 
-El asistente **solo propone** los gastos: aparecen editables y tú los confirmas antes de que se guarden y se sumen a las tarjetas.
+El asistente **solo propone**: nada se guarda hasta que lo confirmas.
 
-Cómo funciona: `netlify/functions/asistente.js` (en `/api/asistente`) verifica tu sesión de Firebase, lee tus tarjetas, categorías y gastos (resumen de 12 meses + detalle de los últimos 90 días), y llama a la API de Claude con salida JSON validada por esquema. Responde en streaming para no chocar con el límite de ~10 s de las funciones normales de Netlify (las de streaming pueden durar hasta 60 s). Usa `claude-sonnet-5-5` (registrar gastos y contestar preguntas es trabajo sencillo; no hace falta Opus) con esfuerzo bajo y con *fallbacks* del servidor activados (si el modelo rechaza una solicitud por política, la API la reintenta sola con el modelo de respaldo). Para cambiar de modelo sin tocar código, define `ASISTENTE_MODEL` en Netlify: `claude-haiku-5-5` es ~20 veces más barato (sin fallbacks, porque Haiku no los tiene). Las instrucciones del asistente (`buildSystem` en `asistente.js`) incluyen guía de comercios mexicanos por categoría, apodos de tarjetas y el formato día/mes de los tickets. Si pones en las notas de una tarjeta algo como "termina en 1234", el asistente lo usa para reconocerla en los tickets.
+Cómo funciona: `netlify/functions/asistente.js` (en `/api/asistente`) verifica tu sesión de Firebase, lee tus cuentas, tarjetas, categorías, gastos (resumen de 12 meses + detalle de los últimos 90 días) y tus últimos 40 movimientos, y llama a la API de Claude con salida JSON validada por esquema. Responde en streaming para no chocar con el límite de ~10 s de las funciones normales de Netlify (las de streaming pueden durar hasta 60 s). Usa `claude-sonnet-5-5` (registrar gastos y contestar preguntas es trabajo sencillo; no hace falta Opus) con esfuerzo bajo y con *fallbacks* del servidor activados (si el modelo rechaza una solicitud por política, la API la reintenta sola con el modelo de respaldo). Para cambiar de modelo sin tocar código, define `ASISTENTE_MODEL` en Netlify: `claude-haiku-5-5` es ~20 veces más barato (sin fallbacks, porque Haiku no los tiene). Las instrucciones del asistente (`buildSystem` en `asistente.js`) incluyen guía de comercios mexicanos por categoría, apodos de tarjetas y el formato día/mes de los tickets. Si pones en las notas de una tarjeta algo como "termina en 1234", el asistente lo usa para reconocerla en los tickets.
 
 **Activarlo:** crea una API key en [platform.claude.com](https://platform.claude.com) → API keys y guárdala en Netlify → Site configuration → Environment variables como `ANTHROPIC_API_KEY`, luego vuelve a desplegar (ya está activado). Sin la key, la app funciona igual y el asistente solo avisa que no está activado. Arriba del asistente se ve cuántas consultas llevas en el mes y su costo estimado en dólares.
 
