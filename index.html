@@ -90,6 +90,13 @@
   .gasto-item{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:9px 0;border-bottom:1px solid var(--border);cursor:pointer;}
   .gasto-item:last-child{border-bottom:none;}
   .gasto-dia{font-size:11px;color:var(--muted);text-transform:uppercase;margin-top:12px;font-weight:600;}
+  .chat-box{margin-top:10px;border:1px solid var(--border);border-radius:12px;background:rgba(0,0,0,.12);}
+  .chat-box > summary{list-style:none;cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:9px 12px;font-size:12px;font-weight:600;color:var(--muted);user-select:none;}
+  .chat-box > summary::-webkit-details-marker{display:none;}
+  .chat-box > summary::after{content:'▾';font-size:14px;}
+  .chat-box:not([open]) > summary::after{content:'▸';}
+  .chat-box[open] > summary{border-bottom:1px solid var(--border);}
+  .chat-scroll{position:relative;max-height:50vh;overflow-y:auto;padding:10px;overscroll-behavior:contain;}
   .chat-msg{font-size:13px;line-height:1.45;padding:9px 11px;border-radius:12px;white-space:pre-wrap;}
   .chat-msg.user{background:var(--surface-2);align-self:flex-end;max-width:85%;}
   .chat-msg.bot{background:rgba(61,220,151,.08);border:1px solid rgba(61,220,151,.25);}
@@ -175,7 +182,10 @@
       <span class="muted" id="asistente-uso" style="font-size:11px;"></span>
     </div>
     <p class="muted" style="font-size:12px;margin-top:4px;">Cuéntame cualquier movimiento —un gasto, un pago de tarjeta, una inversión, una transferencia, un saldo nuevo— mándame la foto de un recibo, o pregúntame lo que quieras de tu dinero.</p>
-    <div id="asistente-chat" class="stack" style="margin-top:10px;"></div>
+    <details id="asistente-historial" class="chat-box hidden" open>
+      <summary><span>💬 Conversación · <span id="asistente-contador">0 mensajes</span></span></summary>
+      <div id="asistente-chat" class="stack chat-scroll"></div>
+    </details>
     <div id="asistente-foto-preview" class="foto-preview hidden" style="margin-top:10px;"></div>
     <textarea id="asistente-input" rows="2" style="margin-top:10px;" placeholder="Ej. &quot;pagué 3 mil a la Nu desde Revolut&quot;"></textarea>
     <div class="btn-row" style="margin-top:8px;align-items:center;">
@@ -1764,6 +1774,7 @@ function initAsistente() {
     asistenteFoto = null;
     renderFotoPreview();
     document.getElementById('asistente-chat').innerHTML = '';
+    actualizarCajaChat();
   });
   renderAsistenteUso();
 }
@@ -1815,12 +1826,25 @@ function prepararImagen(file) {
   });
 }
 
+// La conversación vive en un recuadro plegable con scroll propio, para que no empuje
+// el resto de la app. Se abre solo al llegar un mensaje nuevo; se pliega tocando el encabezado.
+function actualizarCajaChat() {
+  const chat = document.getElementById('asistente-chat');
+  const n = chat.children.length;
+  document.getElementById('asistente-historial').classList.toggle('hidden', n === 0);
+  document.getElementById('asistente-contador').textContent = `${n} mensaje${n === 1 ? '' : 's'}`;
+}
+
 function agregarMensajeChat(clase, html) {
   const chat = document.getElementById('asistente-chat');
   const el = document.createElement('div');
   el.className = 'chat-msg ' + clase;
   el.innerHTML = html;
   chat.appendChild(el);
+  document.getElementById('asistente-historial').open = true;
+  actualizarCajaChat();
+  // Respuestas del asistente: muestra su inicio (las propuestas pueden ser largas); tuyas: al fondo.
+  requestAnimationFrame(() => { chat.scrollTop = clase === 'user' ? chat.scrollHeight : el.offsetTop - 6; });
   return el;
 }
 
