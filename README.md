@@ -188,6 +188,13 @@ Pestaña **Gastos**: registra cada gasto con monto, en qué fue, categoría, tar
 - Las categorías se editan con el botón **Categorías**; renombrar una actualiza los gastos que ya la usan.
 - El día 1 de cada mes llega un correo con los gastos del mes anterior por categoría y tarjeta (si hubo gastos), más un análisis breve con IA si el asistente está activado.
 
+## Bloqueo con Face ID (solo en tu dispositivo)
+iOS no permite "Requerir Face ID" en páginas web guardadas en la pantalla de inicio, así que la app trae su propio bloqueo. Botón 🔓/🔒 junto a "Salir" → **Activar Face ID**: el iPhone guarda una passkey (WebAuthn) de este sitio y desde entonces:
+- Al abrir la app aparece una pantalla de bloqueo que pide Face ID (Touch ID o huella en otros dispositivos).
+- Al salir de la app los montos se ocultan (para que no se vean en el selector de apps) y, si regresas después del tiempo elegido (siempre, 1, 5 o 15 minutos), vuelve a pedir Face ID.
+- Si Face ID falla, **Usar mi contraseña** cierra sesión y entras con correo y contraseña.
+- La configuración vive en el `localStorage` de ese dispositivo (`bloqueoFaceId`): no se sincroniza ni afecta otros dispositivos. Es una capa para que alguien con tu cel desbloqueado no vea tus finanzas; la seguridad de tus datos sigue siendo tu login de Firebase. Si algún día cambias el dominio de la app, hay que volver a activarlo.
+
 ## Dólares y pesos (vives en EE.UU.)
 - Cada **gasto** se captura en su moneda original (US$ o pesos). Se guarda el monto original, el tipo de cambio de ese día y su equivalente en pesos (`monto`), que es lo que usan los resúmenes. La app recuerda la última moneda que usaste.
 - Cada **tarjeta** puede ser en pesos (mexicana) o en dólares (de EE.UU.); se elige en Editar → Moneda de la tarjeta. Un gasto se suma a la tarjeta **en la moneda de la tarjeta**: US$50 con Nu suma su equivalente en pesos; US$50 con una tarjeta de EE.UU. suma 50 dólares; pesos cargados a una tarjeta en dólares se convierten.

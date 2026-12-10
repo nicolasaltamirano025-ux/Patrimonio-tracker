@@ -90,6 +90,8 @@
   .gasto-item{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:9px 0;border-bottom:1px solid var(--border);cursor:pointer;}
   .gasto-item:last-child{border-bottom:none;}
   .gasto-dia{font-size:11px;color:var(--muted);text-transform:uppercase;margin-top:12px;font-weight:600;}
+  #lock-screen{position:fixed;inset:0;z-index:200;background:var(--bg);display:flex;align-items:center;justify-content:center;padding:calc(16px + env(safe-area-inset-top)) 16px calc(16px + env(safe-area-inset-bottom));}
+  body.privacidad #app, body.privacidad #modal-root{visibility:hidden;}
   .chat-box{margin-top:10px;border:1px solid var(--border);border-radius:12px;background:rgba(0,0,0,.12);}
   .chat-box > summary{list-style:none;cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:9px 12px;font-size:12px;font-weight:600;color:var(--muted);user-select:none;}
   .chat-box > summary::-webkit-details-marker{display:none;}
@@ -133,7 +135,10 @@
 <div id="app" class="hidden">
   <div class="row">
     <h1>Patrimonio Tracker</h1>
-    <button class="btn ghost sm" id="logout-btn">Salir</button>
+    <div class="btn-row">
+      <button class="btn ghost sm" id="lock-settings-btn" title="Bloqueo con Face ID" aria-label="Bloqueo con Face ID">🔓</button>
+      <button class="btn ghost sm" id="logout-btn">Salir</button>
+    </div>
   </div>
 
   <!-- ZONA A -->
@@ -264,6 +269,17 @@
   </div>
 </div>
 
+<div id="lock-screen" class="hidden">
+  <div class="stack" style="width:100%;max-width:320px;text-align:center;">
+    <div style="font-size:44px;">🔒</div>
+    <h1>Patrimonio Tracker</h1>
+    <p class="muted" style="font-size:13px;margin-bottom:8px;">Bloqueado</p>
+    <button class="btn primary block" id="unlock-btn">Desbloquear con Face ID</button>
+    <button class="btn ghost block" id="unlock-password-btn">Usar mi contraseña</button>
+    <p id="lock-error" style="color:var(--red);font-size:12px;min-height:16px;"></p>
+  </div>
+</div>
+
 <div id="modal-root"></div>
 <div id="toast-root"></div>
 
@@ -340,8 +356,10 @@ const appRoot = document.getElementById('app');
 auth.onAuthStateChanged((user) => {
   if (user) {
     currentUid = user.uid;
+    if (bloqueoActivo() && !recienLogueado) bloquear(); // la pantalla de bloqueo tapa la app hasta que pase Face ID
     loginScreen.classList.add('hidden');
     appRoot.classList.remove('hidden');
+    renderBotonBloqueo();
     initApp();
   } else {
     currentUid = null;
@@ -355,6 +373,7 @@ document.getElementById('login-btn').addEventListener('click', async () => {
   const password = document.getElementById('login-password').value;
   const errEl = document.getElementById('login-error');
   errEl.textContent = '';
+  recienLogueado = true;
   try {
     await auth.signInWithEmailAndPassword(email, password);
   } catch (e) {
@@ -366,6 +385,159 @@ document.getElementById('logout-btn').addEventListener('click', async () => {
   await auth.signOut();
   location.reload(); // limpia todo el estado en memoria antes de que otra persona inicie sesión en este dispositivo
 });
+
+/* ========================= BLOQUEO CON FACE ID ===========================
+   Bloqueo LOCAL de este dispositivo con una passkey (WebAuthn): el iPhone pide
+   Face ID (o Touch ID / huella) para quitar la pantalla de bloqueo. La
+   configuración vive en localStorage, así que solo aplica al dispositivo donde
+   se activó. No reemplaza la contraseña de Firebase: es una capa para que
+   alguien con tu cel desbloqueado no vea tus finanzas. Si Face ID falla, "Usar
+   mi contraseña" cierra sesión y entras con correo y contraseña.
+   ======================================================================== */
+const LOCK_KEY = 'bloqueoFaceId';
+let recienLogueado = false;   // si acabas de entrar con contraseña, no se pide Face ID otra vez
+let bloqueado = false;
+let ocultoDesde = null;
+
+function lockConfig() { try { return JSON.parse(localStorage.getItem(LOCK_KEY) || 'null'); } catch { return null; } }
+function guardarLockConfig(v) {
+  try { if (v) localStorage.setItem(LOCK_KEY, JSON.stringify(v)); else localStorage.removeItem(LOCK_KEY); return true; } catch { return false; }
+}
+function bloqueoActivo() { const c = lockConfig(); return !!(c && c.credId && c.uid === currentUid); }
+
+const b64url = {
+  enc: (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''),
+  dec: (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - s.length % 4) % 4)), (c) => c.charCodeAt(0)),
+};
+
+async function faceIdDisponible() {
+  try { return !!window.PublicKeyCredential && await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable(); } catch { return false; }
+}
+
+// Crea la passkey de este dispositivo (el iPhone muestra "¿Guardar passkey?" con Face ID).
+async function activarBloqueo(timeoutMin) {
+  const cred = await navigator.credentials.create({ publicKey: {
+    challenge: crypto.getRandomValues(new Uint8Array(32)),
+    rp: { name: 'Patrimonio Tracker' },
+    user: { id: crypto.getRandomValues(new Uint8Array(16)), name: auth.currentUser?.email || 'Patrimonio Tracker', displayName: 'Patrimonio Tracker' },
+    pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
+    authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required', residentKey: 'preferred' },
+    attestation: 'none',
+    timeout: 60000,
+  } });
+  if (!guardarLockConfig({ credId: b64url.enc(cred.rawId), uid: currentUid, timeoutMin })) throw new Error('Este navegador no deja guardar la configuración');
+}
+
+// Pide Face ID con la passkey guardada y confirma que el dispositivo sí verificó al usuario (bandera UV).
+async function verificarFaceId(signal) {
+  const c = lockConfig();
+  const a = await navigator.credentials.get({ signal, publicKey: {
+    challenge: crypto.getRandomValues(new Uint8Array(32)),
+    allowCredentials: [{ type: 'public-key', id: b64url.dec(c.credId), transports: ['internal', 'hybrid'] }],
+    userVerification: 'required',
+    timeout: 60000,
+  } });
+  const flags = new Uint8Array(a.response.authenticatorData)[32];
+  if (!(flags & 0x04)) throw new Error('No se verificó tu identidad');
+}
+
+function bloquear() {
+  bloqueado = true;
+  document.body.classList.remove('privacidad');
+  document.getElementById('lock-error').textContent = '';
+  document.getElementById('lock-screen').classList.remove('hidden');
+  intentarDesbloqueo(true);
+}
+
+function desbloquear() {
+  bloqueado = false;
+  document.getElementById('lock-screen').classList.add('hidden');
+}
+
+// Cada intento cancela el anterior si sigue pendiente (por ejemplo, el automático al
+// abrir la app que iOS dejó esperando), así el botón siempre responde.
+let intentoFaceId = null;
+async function intentarDesbloqueo(automatico) {
+  intentoFaceId?.abort();
+  const ctrl = new AbortController();
+  intentoFaceId = ctrl;
+  document.getElementById('lock-error').textContent = '';
+  try {
+    await verificarFaceId(ctrl.signal);
+    if (intentoFaceId === ctrl) desbloquear();
+  } catch (e) {
+    // El intento automático puede fallar porque iOS a veces exige tocar un botón; ahí no se muestra error.
+    if (automatico || ctrl.signal.aborted || intentoFaceId !== ctrl) return;
+    document.getElementById('lock-error').textContent = e.name === 'NotAllowedError' ? 'Se canceló o no se reconoció. Vuelve a intentarlo.' : 'No se pudo usar Face ID: ' + e.message;
+  } finally {
+    if (intentoFaceId === ctrl) intentoFaceId = null;
+  }
+}
+
+document.getElementById('unlock-btn').addEventListener('click', () => intentarDesbloqueo(false));
+document.getElementById('unlock-password-btn').addEventListener('click', async () => {
+  await auth.signOut();
+  location.reload();
+});
+
+// Al salir de la app: oculta los montos (para que no se vean en el selector de apps) y,
+// si estuvo fuera el tiempo configurado o más, vuelve a bloquear al regresar.
+document.addEventListener('visibilitychange', () => {
+  if (!bloqueoActivo()) return;
+  if (document.hidden) {
+    ocultoDesde = Date.now();
+    document.body.classList.add('privacidad');
+    return;
+  }
+  document.body.classList.remove('privacidad');
+  const minutos = lockConfig()?.timeoutMin ?? 1;
+  if (!bloqueado && ocultoDesde && Date.now() - ocultoDesde >= minutos * 60000) bloquear();
+  ocultoDesde = null;
+});
+
+async function openBloqueoForm() {
+  const activo = bloqueoActivo();
+  const disponible = await faceIdDisponible();
+  const timeout = lockConfig()?.timeoutMin ?? 1;
+  const modal = renderModal('Bloqueo con Face ID', `
+    <p class="muted" style="font-size:13px;margin-bottom:12px;">Pide Face ID para entrar a la app en <b>este dispositivo</b>. Si Face ID falla, puedes entrar con tu contraseña. ${activo ? '<br><b style="color:var(--green);">Activado.</b>' : ''}</p>
+    ${!disponible ? '<p style="font-size:13px;color:var(--red);">Este dispositivo o navegador no permite usar Face ID / huella en páginas web.</p>' : `
+    <div class="field"><label>Volver a pedirlo cuando regreses a la app después de</label>
+      <select id="f-lock-timeout">
+        ${[[0, 'Cualquier salida (siempre)'], [1, '1 minuto'], [5, '5 minutos'], [15, '15 minutos']].map(([v, t]) => `<option value="${v}" ${v === timeout ? 'selected' : ''}>${t}</option>`).join('')}
+      </select></div>
+    <button class="btn primary block" id="f-lock-save">${activo ? 'Guardar' : 'Activar Face ID'}</button>
+    ${activo ? '<button class="btn danger block" id="f-lock-off" style="margin-top:8px;">Desactivar</button>' : ''}`}
+  `);
+  modal.querySelector('#f-lock-save')?.addEventListener('click', async () => {
+    const minutos = parseInt(modal.querySelector('#f-lock-timeout').value, 10);
+    if (activo) {
+      guardarLockConfig({ ...lockConfig(), timeoutMin: minutos });
+      toast('Guardado');
+      closeModal();
+      return;
+    }
+    try {
+      await activarBloqueo(minutos);
+      toast('Face ID activado');
+      closeModal();
+      renderBotonBloqueo();
+    } catch (e) {
+      toast(e.name === 'NotAllowedError' ? 'Se canceló la activación' : 'No se pudo activar: ' + e.message);
+    }
+  });
+  modal.querySelector('#f-lock-off')?.addEventListener('click', () => {
+    guardarLockConfig(null);
+    toast('Face ID desactivado');
+    closeModal();
+    renderBotonBloqueo();
+  });
+}
+
+function renderBotonBloqueo() {
+  document.getElementById('lock-settings-btn').textContent = bloqueoActivo() ? '🔒' : '🔓';
+}
+document.getElementById('lock-settings-btn').addEventListener('click', openBloqueoForm);
 
 /* ======================= RENDIMIENTOS: CÁLCULO ========================
    Tipos soportados:
