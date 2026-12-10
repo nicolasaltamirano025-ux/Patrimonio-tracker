@@ -3,11 +3,11 @@
 // La app (index.html, aplicarOperaciones) es la que aplica las operaciones, siempre
 // después de que el usuario las confirma.
 
-import { monedaDeuda } from './gastos.js';
+import { monedaDeuda, limiteEfectivo } from './gastos.js';
 
 export const TIPOS_OPERACION = [
   'gasto', 'pago_tarjeta', 'deposito', 'retiro', 'transferencia',
-  'saldo_cuenta', 'saldo_tarjeta', 'nueva_cuenta', 'nueva_tarjeta',
+  'saldo_cuenta', 'saldo_tarjeta', 'limite_tarjeta', 'nueva_cuenta', 'nueva_tarjeta',
 ];
 
 // Esquema fijo (la API lo compila una vez y lo cachea). Todas las operaciones usan el
@@ -87,9 +87,11 @@ export function buildSystem({ hoy, deudas, rendimientos, categorias, contextoGas
     if (d.montoPendiente) estado = 'saldo PENDIENTE de confirmar (no acepta gastos ni pagos; sí "saldo_tarjeta" para confirmarlo)';
     else {
       estado = `debe ${(d.montoTotal || 0).toFixed(2)} ${m}`;
-      if (d.limiteCredito) {
-        const pct = (d.montoTotal || 0) / d.limiteCredito * 100;
-        estado += ` de un límite de ${d.limiteCredito} ${m} (${pct.toFixed(1)}% usado; le quedan ${Math.max(0, d.limiteCredito * 0.3 - (d.montoTotal || 0)).toFixed(2)} ${m} antes del 30%)`;
+      const limite = limiteEfectivo(d, rendimientos);
+      if (limite) {
+        const pct = (d.montoTotal || 0) / limite * 100;
+        const formula = d.limiteMasCuentaId ? ` = ${d.limiteCredito || 0} fijo + saldo de la cuenta "${d.limiteMasCuentaId}", se recalcula solo` : '';
+        estado += ` de un límite de ${limite.toFixed(2)} ${m}${formula} (${pct.toFixed(1)}% usado; le quedan ${Math.max(0, limite * 0.3 - (d.montoTotal || 0)).toFixed(2)} ${m} antes del 30%)`;
       } else estado += ' (sin límite capturado)';
     }
     const fechas = [d.diaCorte && `corte día ${d.diaCorte}`, d.diaVencimiento && `vence día ${d.diaVencimiento}`].filter(Boolean).join(', ');
@@ -121,6 +123,7 @@ Tipos:
 • transferencia — movió dinero entre dos cuentas de la lista ("pasé 5 mil de Uala a Revolut"). Campos: cuentaId (origen), cuentaDestinoId (destino), monto + moneda, fecha. Mover dinero entre sus cuentas NO es gasto.
 • saldo_cuenta — le dice cuánto tiene AHORA en una cuenta ("mi Revolut ya tiene 25,300", "Uala amaneció en 30,120"). Campos: cuentaId, monto = saldo total nuevo en pesos (moneda "MXN"). Úsalo también para corregir un saldo.
 • saldo_tarjeta — le dice cuánto debe AHORA en una tarjeta ("la BBVA ya trae 4,500", "el estado de cuenta de Chase dice 320") o confirma una que estaba pendiente. Campos: tarjetaId, monto = saldo total nuevo, moneda = la de la tarjeta.
+• limite_tarjeta — le dice el límite de crédito de una tarjeta que ya existe, o que se lo subieron/bajaron ("el límite de la BBVA es 30 mil", "me subieron Chase a 2,000"). Campos: tarjetaId, limiteCredito = el límite en la moneda de la tarjeta, cuentaId "". Si el límite es una parte fija MÁS lo que tiene ahorrado en una cuenta de inversión (tarjetas garantizadas, como Klar: "es 26k más lo que hay en el apartado del 13%"), limiteCredito = solo la parte fija y cuentaId = esa cuenta; la app suma el saldo de la cuenta automáticamente cada vez que cambie. Solo en tarjetas en pesos.
 • nueva_cuenta — abrió una cuenta de inversión que NO está en la lista ("abrí una cuenta en Mercado Pago con 10 mil al 14%"). Campos: nombre, monto = saldo inicial en pesos, tasaAnualPct (ej. 14 para 14%; 0 si no la dijo y avísalo), fecha.
 • nueva_tarjeta — sacó una tarjeta de crédito que NO está en la lista ("me aprobaron una Discover de 1,500 dlls, corta el 20"). Campos: nombre, monto = lo que debe hoy (0 si es nueva), moneda de la tarjeta, limiteCredito (0 si no lo dijo), diaCorte y diaVencimiento (0 si no los dijo), fecha.
 Reglas generales:
@@ -231,6 +234,15 @@ export function limpiarOperaciones(ops, { hoy, deudas, rendimientos, categorias,
       case 'saldo_tarjeta':
         ok = monto >= 0 && tarjetaOK(op.tarjetaId);
         extra = { tarjetaId: op.tarjetaId, moneda: tarjetaOK(op.tarjetaId) ? monedaDeuda(deudas[op.tarjetaId]) : 'MXN' };
+        break;
+      case 'limite_tarjeta':
+        ok = tarjetaOK(op.tarjetaId) && (op.limiteCredito > 0 || cuentas.has(op.cuentaId)) && !(op.limiteCredito < 0);
+        extra = {
+          tarjetaId: op.tarjetaId,
+          moneda: tarjetaOK(op.tarjetaId) ? monedaDeuda(deudas[op.tarjetaId]) : 'MXN',
+          limiteCredito: op.limiteCredito > 0 ? r2(op.limiteCredito) : null,
+          cuentaId: cuentas.has(op.cuentaId) && tarjetaOK(op.tarjetaId) && monedaDeuda(deudas[op.tarjetaId]) === 'MXN' ? op.cuentaId : null,
+        };
         break;
       case 'nueva_cuenta':
         ok = monto >= 0 && !!String(op.nombre || '').trim();

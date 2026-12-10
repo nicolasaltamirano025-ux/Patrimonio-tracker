@@ -121,7 +121,8 @@ patrimonio/
       {id}/
         institucion, montoTotal, montoPendiente, pagoMensual, pagoMensualPendiente,
         diaCorte, diaVencimiento, diaNotificacion, cuentaRendimientoVinculadaId, notas
-        limiteCredito                   # opcional: límite total de la tarjeta, para la barra de uso
+        limiteCredito                   # opcional: límite total de la tarjeta, para la barra de uso (o la parte fija, si hay limiteMasCuentaId)
+        limiteMasCuentaId               # opcional: cuenta ("id" o "klar/c1") cuyo saldo se suma al límite (tarjetas garantizadas)
         moneda                          # "USD" si es tarjeta de EE.UU. (montos en dólares); sin valor = pesos
         usoAlto30Notificado             # interno: ya se avisó que pasó el 30% (se limpia al bajar)
     movimientos/       # historial combinado, editable/eliminable
@@ -175,6 +176,7 @@ En cada deuda puedes capturar su **límite de crédito** (opcional, en Editar). 
 - Verde hasta 30%, amarillo de 30% a 50%, rojo arriba de 50%.
 - Cuánto tienes disponible y cuánto puedes gastar antes de pasar el 30% (o por cuánto ya lo pasaste).
 - Las tarjetas con límite capturado aparecen primero, de menor a mayor uso, para ver rápido cuál conviene usar. Las que no tienen límite (o tienen monto pendiente, como Claro) van al final y no cuentan en el uso total.
+- **Límite que crece con tu ahorro** (tarjetas garantizadas como Klar): en Editar → "Sumarle al límite el saldo de", elige la cuenta; el límite queda como parte fija + saldo actual de esa cuenta y se recalcula solo cada vez que el saldo cambia (depósitos, retiros o el interés diario). Ej. Klar = 26,000 + saldo de Klar Cuenta 1. Solo en tarjetas en pesos. También se lo puedes decir al asistente ("el límite de Klar es 26k más lo del apartado del 13%").
 - Arriba de la sección, el **uso total** de todas tus tarjetas (suma de deudas entre suma de límites), que el buró también considera.
 - La función diaria te manda un correo **una sola vez** cuando una tarjeta cruza el 30%; si baja a 30% o menos y luego vuelve a subir, te avisa de nuevo.
 
@@ -205,6 +207,7 @@ Arriba de las pestañas (sirve para toda la app). Entiende cualquier operación 
 | "pasé 5 mil de Uala a Revolut" | **Transferencia** entre cuentas |
 | "mi Revolut ya tiene 25,300" | **Saldo actual de una cuenta** |
 | "la BBVA ya trae 4,500", "la Claro debe 3,200" | **Saldo actual de una tarjeta** (también confirma una pendiente) |
+| "el límite de la BBVA es 30 mil", "el de Klar es 26k más lo del apartado del 13%" | **Límite de una tarjeta** (fijo, o fijo + saldo de una cuenta) |
 | "abrí una cuenta en Mercado Pago con 10 mil al 14%" | **Cuenta nueva** |
 | "me aprobaron una Discover de 1,500 dlls, corta el 20" | **Tarjeta nueva** |
 

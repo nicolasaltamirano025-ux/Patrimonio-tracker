@@ -13,6 +13,25 @@ const NOMBRES_MES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'jul
 
 export const monedaDeuda = (d) => (d?.moneda === 'USD' ? 'USD' : 'MXN');
 
+// Saldo de una cuenta por su clave: "id" o "grupoId/subId" (subcuentas de Klar).
+export function saldoCuentaKey(rendimientos, key) {
+  const [id, sub] = String(key || '').split('/');
+  const c = rendimientos?.[id];
+  if (!c) return null;
+  if (sub) return c.cuentas?.[sub]?.saldo ?? null;
+  return c.tipo === 'grupo_colector' ? null : (c.saldo ?? null);
+}
+
+// Límite efectivo de una tarjeta: su parte fija (limiteCredito) más, si tiene
+// limiteMasCuentaId, el saldo de esa cuenta (tarjetas garantizadas como Klar, cuyo límite
+// crece con lo que tienes ahorrado). Solo aplica a tarjetas en pesos. Misma lógica en index.html (limiteDe).
+export function limiteEfectivo(deuda, rendimientos) {
+  const base = deuda?.limiteCredito > 0 ? deuda.limiteCredito : 0;
+  const extra = deuda?.limiteMasCuentaId && monedaDeuda(deuda) === 'MXN' ? (saldoCuentaKey(rendimientos, deuda.limiteMasCuentaId) || 0) : 0;
+  const total = Math.round((base + extra) * 100) / 100;
+  return total > 0 ? total : null;
+}
+
 // Un gasto siempre guarda `monto` en pesos (para sumar y comparar); si se pagó en
 // dólares guarda además moneda 'USD', montoOriginal y el tipoCambio usado.
 export function textoMontoGasto(g) {

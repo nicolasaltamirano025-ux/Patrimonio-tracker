@@ -17,7 +17,7 @@
 // (6) El día 1 de cada mes, resumen de gastos del mes anterior por categoría y tarjeta.
 
 import admin from 'firebase-admin';
-import { resumenMes, mesAnterior, nombreMes, mesDe, fmtMXN, contextoGastos } from '../lib/gastos.js';
+import { resumenMes, mesAnterior, nombreMes, mesDe, fmtMXN, contextoGastos, limiteEfectivo } from '../lib/gastos.js';
 import { llamarClaude } from '../lib/claude.js';
 import { tipoCambioUsuario } from '../lib/tipoCambio.js';
 
@@ -201,11 +201,11 @@ function buildTopeReachedAlert(cuenta, id, monto) {
   return { key: `tope_alcanzado_${id}`, subject: `Patrimonio Tracker — ${cuenta.nombre} llegó a su tope`, html };
 }
 
-function buildUsoAltoAlert(deuda, id, pct) {
-  const exceso = deuda.montoTotal - deuda.limiteCredito * UMBRAL_USO;
+function buildUsoAltoAlert(deuda, id, pct, limite) {
+  const exceso = deuda.montoTotal - limite * UMBRAL_USO;
   const html = `
     <h2>${deuda.institucion} pasó el 30% de su límite</h2>
-    <p>Uso actual: <b>${(pct * 100).toFixed(1)}%</b> — ${fmtDeuda(deuda.montoTotal, deuda)} de ${fmtDeuda(deuda.limiteCredito, deuda)}.</p>
+    <p>Uso actual: <b>${(pct * 100).toFixed(1)}%</b> — ${fmtDeuda(deuda.montoTotal, deuda)} de ${fmtDeuda(limite, deuda)}.</p>
     <p>Para volver a 30% necesitas bajarla ${fmtDeuda(exceso, deuda)}. Arriba de 30% de uso ya pesa en tu historial de crédito.</p>
   `;
   return { key: `uso30_${id}`, subject: `Patrimonio Tracker — ${deuda.institucion} pasó el 30% de su límite`, html };
@@ -392,12 +392,12 @@ async function processUser(app, db, uid, today, dayOfMonth) {
   // Uso de línea: avisa UNA vez cuando una tarjeta cruza el 30%; la marca se
   // limpia cuando vuelve a 30% o menos, para avisar de nuevo si lo vuelve a cruzar.
   for (const [id, deuda] of Object.entries(deudas)) {
-    const limite = deuda.limiteCredito;
+    const limite = limiteEfectivo(deuda, rendimientos);
     if (!limite || limite <= 0 || deuda.montoPendiente || deuda.montoTotal == null) continue;
     const pct = deuda.montoTotal / limite;
     if (pct > UMBRAL_USO && !deuda.usoAlto30Notificado) {
       // La marca se guarda hasta que el correo sale bien (afterSend), así un fallo de envío se reintenta mañana.
-      alerts.push({ ...buildUsoAltoAlert(deuda, id, pct), afterSend: { [uRoot(uid, `deudas/${id}/usoAlto30Notificado`)]: true } });
+      alerts.push({ ...buildUsoAltoAlert(deuda, id, pct, limite), afterSend: { [uRoot(uid, `deudas/${id}/usoAlto30Notificado`)]: true } });
     } else if (pct <= UMBRAL_USO && deuda.usoAlto30Notificado) {
       topeUpdates[uRoot(uid, `deudas/${id}/usoAlto30Notificado`)] = null;
     }

@@ -823,8 +823,18 @@ function renderRendimientos() {
    ====================================================================== */
 const UMBRAL_USO = 0.30;
 
+// Límite efectivo: la parte fija (limiteCredito) más, si la tarjeta tiene limiteMasCuentaId,
+// el saldo actual de esa cuenta (tarjetas garantizadas como Klar: el límite crece con lo
+// ahorrado). Solo en tarjetas en pesos. Misma lógica en netlify/lib/gastos.js (limiteEfectivo).
+function limiteDe(deuda) {
+  const base = deuda?.limiteCredito > 0 ? deuda.limiteCredito : 0;
+  const extra = deuda?.limiteMasCuentaId && monedaDeuda(deuda) === 'MXN' ? (leerRuta(rutaSaldoCuenta(deuda.limiteMasCuentaId)) || 0) : 0;
+  const total = round2(base + extra);
+  return total > 0 ? total : null;
+}
+
 function usoCredito(deuda) {
-  const limite = deuda.limiteCredito;
+  const limite = limiteDe(deuda);
   if (!limite || limite <= 0 || deuda.montoPendiente || deuda.montoTotal == null) return null;
   const usado = deuda.montoTotal;
   return { moneda: monedaDeuda(deuda), limite, usado, pct: usado / limite, disponible: Math.max(0, limite - usado), margen30: limite * UMBRAL_USO - usado };
@@ -912,9 +922,10 @@ function renderDeudas() {
           <span>Disponible ${fmtMon(uso.disponible, uso.moneda)}</span>
         </div>
         ${margen30Html(uso.margen30, uso.pct, uso.moneda)}
+        ${deuda.limiteMasCuentaId && uso.moneda === 'MXN' ? `<p class="muted" style="font-size:11px;margin-top:4px;">Límite = ${fmtMoney(deuda.limiteCredito || 0)} fijo + saldo de ${esc(nombreCuenta(deuda.limiteMasCuentaId))} (${fmtMoney(leerRuta(rutaSaldoCuenta(deuda.limiteMasCuentaId)) || 0)}), se actualiza solo.</p>` : ''}
       `;
-    } else if (deuda.limiteCredito) {
-      usoHtml = `<p class="muted" style="font-size:12px;margin-top:6px;">Límite ${fmtMon(deuda.limiteCredito, monedaDeuda(deuda))} · el uso no se puede calcular mientras el monto siga pendiente.</p>`;
+    } else if (limiteDe(deuda)) {
+      usoHtml = `<p class="muted" style="font-size:12px;margin-top:6px;">Límite ${fmtMon(limiteDe(deuda), monedaDeuda(deuda))} · el uso no se puede calcular mientras el monto siga pendiente.</p>`;
     }
     card.innerHTML = `
       <div class="row">
@@ -1331,6 +1342,8 @@ function openDeudaForm(id) {
     <div class="field"><label>Moneda de la tarjeta</label><select id="f-moneda"><option value="MXN">Pesos (tarjeta mexicana)</option><option value="USD" ${monedaDeuda(deuda) === 'USD' ? 'selected' : ''}>Dólares (tarjeta de EE.UU.)</option></select></div>
     <div class="field"><label>Monto total (en la moneda de la tarjeta)</label><input id="f-monto" type="number" step="0.01" value="${deuda && !deuda.montoPendiente ? deuda.montoTotal : ''}" placeholder="Déjalo vacío si es pendiente de confirmar" /></div>
     <div class="field"><label>Límite de crédito (opcional)</label><input id="f-limite" type="number" step="0.01" min="0" value="${deuda?.limiteCredito ?? ''}" placeholder="El límite total de la tarjeta, ej. 20000" /></div>
+    <div class="field"><label>Sumarle al límite el saldo de (opcional, tarjetas garantizadas como Klar)</label><select id="f-limite-cuenta">${opcionesCuentaOpHtml(deuda?.limiteMasCuentaId, '— nada, el límite es fijo —')}</select>
+      <p class="muted" style="font-size:11px;margin-top:4px;">Si eliges una cuenta, pon arriba solo la parte fija; el límite se recalcula solo cada vez que cambie el saldo de esa cuenta. Solo aplica a tarjetas en pesos.</p></div>
     <div class="field"><label>Pago mensual</label><input id="f-pago" type="number" step="0.01" value="${deuda && !deuda.pagoMensualPendiente && deuda.pagoMensual != null ? deuda.pagoMensual : ''}" placeholder="Déjalo vacío si no está definido" /></div>
     <div class="field"><label>Día de corte (opcional)</label><input id="f-corte" type="number" min="1" max="31" value="${deuda?.diaCorte ?? ''}" /></div>
     <div class="field"><label>Día de vencimiento (opcional)</label><input id="f-venc" type="number" min="1" max="31" value="${deuda?.diaVencimiento ?? ''}" /></div>
@@ -1352,6 +1365,7 @@ function openDeudaForm(id) {
       montoPendiente: montoRaw === '',
       limiteCredito: limiteRaw === '' || parseFloat(limiteRaw) <= 0 ? null : parseFloat(limiteRaw),
       moneda: modal.querySelector('#f-moneda').value === 'USD' ? 'USD' : null,
+      limiteMasCuentaId: modal.querySelector('#f-limite-cuenta').value || null,
       pagoMensual: pagoRaw === '' ? null : parseFloat(pagoRaw),
       pagoMensualPendiente: pagoRaw === '',
       diaCorte: modal.querySelector('#f-corte').value ? parseInt(modal.querySelector('#f-corte').value, 10) : null,
@@ -1870,7 +1884,7 @@ async function asistenteEnviar() {
    ======================================================================== */
 const OP_TITULOS = {
   gasto: '💳 Gasto', pago_tarjeta: '✅ Pago de tarjeta', deposito: '📈 Depósito / inversión', retiro: '📉 Retiro',
-  transferencia: '🔁 Transferencia entre cuentas', saldo_cuenta: '✏️ Saldo actual de una cuenta', saldo_tarjeta: '✏️ Saldo actual de una tarjeta',
+  transferencia: '🔁 Transferencia entre cuentas', saldo_cuenta: '✏️ Saldo actual de una cuenta', saldo_tarjeta: '✏️ Saldo actual de una tarjeta', limite_tarjeta: '📏 Límite de una tarjeta',
   nueva_cuenta: '🆕 Nueva cuenta de inversión', nueva_tarjeta: '🆕 Nueva tarjeta',
 };
 
@@ -1934,6 +1948,10 @@ function opCamposHtml(op, data) {
     case 'saldo_tarjeta':
       return campo('Tarjeta', `<select name="tarjeta">${opcionesTarjetaOpHtml(op.tarjetaId, { incluirPendientes: true })}</select>`) +
         campo('Saldo actual (en la moneda de la tarjeta)', `<input name="monto" type="number" inputmode="decimal" step="0.01" min="0" value="${op.monto}" />`);
+    case 'limite_tarjeta':
+      return campo('Tarjeta', `<select name="tarjeta">${opcionesTarjetaOpHtml(op.tarjetaId, { incluirPendientes: true })}</select>`) +
+        campo(op.cuentaId ? 'Parte fija del límite' : 'Límite (en la moneda de la tarjeta)', `<input name="limite" type="number" inputmode="decimal" step="0.01" min="0" value="${op.limiteCredito || ''}" />`) +
+        campo('Más el saldo de (se recalcula solo)', `<select name="cuenta">${opcionesCuentaOpHtml(op.cuentaId, '— nada, el límite es fijo —')}</select>`);
     case 'nueva_cuenta':
       return campo('Nombre', `<input name="nombre" value="${esc(op.nombre)}" />`) +
         `<div class="grid2"><div><label>Saldo inicial (pesos)</label><input name="monto" type="number" inputmode="decimal" step="0.01" min="0" value="${op.monto}" /></div>
@@ -1997,6 +2015,13 @@ function leerOperacion(box) {
       const monto = num('monto');
       if (Number.isNaN(monto) || monto < 0) return { error: 'Ingresa el saldo' };
       return tipo === 'saldo_cuenta' ? { tipo, cuentaId: v('cuenta'), monto: round2(monto) } : { tipo, tarjetaId: v('tarjeta'), monto: round2(monto) };
+    }
+    case 'limite_tarjeta': {
+      const limite = num('limite');
+      if (!state.deudas[v('tarjeta')]) return { error: 'Elige la tarjeta' };
+      if (!(limite > 0) && !v('cuenta')) return { error: 'Ingresa el límite' };
+      if (v('cuenta') && monedaDeuda(state.deudas[v('tarjeta')]) === 'USD') return { error: 'Sumar el saldo de una cuenta solo aplica a tarjetas en pesos' };
+      return { tipo, tarjetaId: v('tarjeta'), limite: limite > 0 ? round2(limite) : null, cuentaId: v('cuenta') || null };
     }
     case 'nueva_cuenta': {
       const monto = num('monto');
@@ -2084,6 +2109,17 @@ function aplicarOperaciones(ops) {
         if (deuda.montoPendiente) extra[`deudas/${op.tarjetaId}/montoPendiente`] = false;
         logs.push({ tipo: 'deuda', refId: op.tarjetaId, nombre: deuda.institucion, campo: 'monto', valorAnterior: antes, valorNuevo: op.monto, nota: 'Saldo actualizado con el asistente' });
         resumen.push(`saldo de ${deuda.institucion}`);
+        break;
+      }
+      case 'limite_tarjeta': {
+        const deuda = state.deudas[op.tarjetaId];
+        const antes = limiteDe(deuda);
+        extra[`deudas/${op.tarjetaId}/limiteCredito`] = op.limite;
+        extra[`deudas/${op.tarjetaId}/limiteMasCuentaId`] = op.cuentaId;
+        const despues = limiteDe({ ...deuda, limiteCredito: op.limite, limiteMasCuentaId: op.cuentaId });
+        logs.push({ tipo: 'deuda', refId: op.tarjetaId, nombre: deuda.institucion, campo: 'limite', valorAnterior: antes, valorNuevo: despues,
+          nota: op.cuentaId ? `Límite = ${fmtMoney(op.limite || 0)} fijo + saldo de ${nombreCuenta(op.cuentaId)}` : 'Límite actualizado' });
+        resumen.push(`límite de ${deuda.institucion}`);
         break;
       }
       case 'nueva_cuenta': {
