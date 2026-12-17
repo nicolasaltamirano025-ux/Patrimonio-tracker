@@ -201,6 +201,8 @@
     </div>
   </div>
 
+  <button class="btn block" id="ajuste-rapido-btn" style="margin-top:4px;">± Ajuste rápido</button>
+
   <div class="tabs">
     <button class="tab active" data-tab="rendimientos">Rendimientos</button>
     <button class="tab" data-tab="deudas">Deudas</button>
@@ -755,6 +757,7 @@ function initApp() {
   document.getElementById('seed-btn').addEventListener('click', seedInitialData);
   document.getElementById('reset-ganancias-btn').addEventListener('click', resetGananciasTracker);
   document.getElementById('add-gasto-btn').addEventListener('click', () => openGastoForm());
+  document.getElementById('ajuste-rapido-btn').addEventListener('click', () => openAjusteRapido());
   document.getElementById('categorias-btn').addEventListener('click', openCategoriasForm);
   document.getElementById('mes-prev').addEventListener('click', () => { gastosMes = mesAnteriorDe(gastosMes); renderGastos(); });
   document.getElementById('mes-next').addEventListener('click', () => { gastosMes = mesSiguienteDe(gastosMes); renderGastos(); });
@@ -970,6 +973,7 @@ function renderRendimientos() {
       </div>
       <p class="muted" style="font-size:11px;margin-top:8px;">${cuenta.tipo === 'no_compuesto' ? 'Esta cuenta no acumula sola: su rendimiento se mueve a la cuenta destino cada día.' : 'El saldo crece solo cada día a las 6am. "Actualizar saldo" es para correcciones manuales.'}</p>
       <div class="btn-row" style="margin-top:6px;">
+        <button class="btn sm" data-action="ajuste-cuenta" data-destino="c:${cuenta.tipo === 'grupo_colector' ? `${id}/${Object.keys(cuenta.cuentas || {})[0] || ''}` : id}">± Ajustar</button>
         <button class="btn sm" data-action="edit-rendimiento" data-id="${id}">Actualizar saldo</button>
         <button class="btn sm danger" data-action="delete-rendimiento" data-id="${id}">Eliminar</button>
       </div>
@@ -996,6 +1000,7 @@ function renderRendimientos() {
   list.querySelectorAll('[data-action="edit-rendimiento"]').forEach(b => b.addEventListener('click', () => openRendimientoForm(b.dataset.id)));
   list.querySelectorAll('[data-action="delete-rendimiento"]').forEach(b => b.addEventListener('click', () => deleteRendimiento(b.dataset.id)));
   list.querySelectorAll('[data-action="log-interest"]').forEach(b => b.addEventListener('click', () => openInterestLogForm(b.dataset.id)));
+  list.querySelectorAll('[data-action="ajuste-cuenta"]').forEach(b => b.addEventListener('click', () => openAjusteRapido(b.dataset.destino)));
 }
 
 /* ========================= USO DE LÍNEA DE CRÉDITO ======================
@@ -1130,6 +1135,7 @@ function renderDeudas() {
       ${deuda.notas ? `<p class="muted" style="font-size:12px;margin-top:6px;">${deuda.notas}</p>` : ''}
       ${linkHtml}
       <div class="btn-row" style="margin-top:10px;">
+        ${!deuda.montoPendiente ? `<button class="btn sm" data-action="ajuste-deuda" data-id="${id}">± Ajustar</button>` : ''}
         <button class="btn sm" data-action="edit-deuda" data-id="${id}">Editar</button>
         ${!deuda.montoPendiente ? `<button class="btn sm" data-action="pay-deuda" data-id="${id}">Registrar pago</button>` : ''}
         <button class="btn sm danger" data-action="delete-deuda" data-id="${id}">Eliminar</button>
@@ -1146,6 +1152,7 @@ function renderDeudas() {
   list.querySelectorAll('[data-action="edit-deuda"]').forEach(b => b.addEventListener('click', () => openDeudaForm(b.dataset.id)));
   list.querySelectorAll('[data-action="delete-deuda"]').forEach(b => b.addEventListener('click', () => deleteDeuda(b.dataset.id)));
   list.querySelectorAll('[data-action="pay-deuda"]').forEach(b => b.addEventListener('click', () => registrarPagoDeuda(b.dataset.id)));
+  list.querySelectorAll('[data-action="ajuste-deuda"]').forEach(b => b.addEventListener('click', () => openAjusteRapido('t:' + b.dataset.id)));
 }
 
 function renderHistorial() {
@@ -2369,6 +2376,103 @@ function mostrarOperaciones(data) {
       const gasto = ops.find(o => o.tipo === 'gasto');
       if (gasto) { gastosMes = mesDe(gasto.gasto.fecha); renderGastos(); }
       toast('Operaciones guardadas');
+    });
+  });
+}
+
+/* ============================== AJUSTE RÁPIDO ============================
+   Sumar o restar un monto a una cuenta de inversión o a una tarjeta, sin más
+   datos. No crea gastos: solo mueve el saldo y lo deja en el Historial. El
+   monto puede ir en USD o MXN; si no coincide con la moneda de la cuenta o
+   tarjeta, se convierte con el tipo de cambio del día.
+   Destinos: "c:<cuenta>" (id o "klar/c1") o "t:<deudaId>".
+   ======================================================================== */
+function destinoAjuste(valor) {
+  const [tipo, ...resto] = String(valor || '').split(':');
+  const ref = resto.join(':');
+  if (tipo === 'c') return { tipo: 'cuenta', ref, ruta: rutaSaldoCuenta(ref), moneda: 'MXN', nombre: nombreCuenta(ref) };
+  const deuda = state.deudas[ref];
+  if (tipo === 't' && deuda) return { tipo: 'tarjeta', ref, ruta: `deudas/${ref}/montoTotal`, moneda: monedaDeuda(deuda), nombre: deuda.institucion };
+  return null;
+}
+
+function opcionesAjusteHtml(sel) {
+  const cuentas = cuentasOperables().map(c => `<option value="c:${c.key}" ${'c:' + c.key === sel ? 'selected' : ''}>${esc(c.nombre)}</option>`).join('');
+  const tarjetas = Object.entries(state.deudas).filter(([, d]) => !d.montoPendiente)
+    .sort((a, b) => a[1].institucion.localeCompare(b[1].institucion))
+    .map(([id, d]) => `<option value="t:${id}" ${'t:' + id === sel ? 'selected' : ''}>${esc(d.institucion)}${monedaDeuda(d) === 'USD' ? ' (USD)' : ''}</option>`).join('');
+  return `<optgroup label="Cuentas de inversión">${cuentas}</optgroup><optgroup label="Tarjetas (lo que debes)">${tarjetas}</optgroup>`;
+}
+
+function openAjusteRapido(destinoInicial) {
+  const inicial = destinoInicial || (cuentasOperables()[0] ? 'c:' + cuentasOperables()[0].key : '');
+  const modal = renderModal('± Ajuste rápido', `
+    <div class="field"><label>¿A qué?</label><select id="aj-destino">${opcionesAjusteHtml(inicial)}</select>
+      <p class="muted" id="aj-actual" style="font-size:12px;margin-top:4px;"></p></div>
+    <div class="grid2" style="margin:0 0 10px;">
+      <button class="btn" data-signo="1" id="aj-sumar">＋ Sumar</button>
+      <button class="btn" data-signo="-1" id="aj-restar">－ Restar</button>
+    </div>
+    <div class="field"><label>Monto</label>${camposMontoHtml({ moneda: destinoAjuste(inicial)?.moneda || 'MXN', montoOriginal: '', tipoCambio: tcActual() })}</div>
+    <div class="field"><label>Nota (opcional)</label><input id="aj-nota" placeholder="Ej. ahorro de la quincena, pago parcial" /></div>
+    <p id="aj-preview" style="font-size:13px;margin-bottom:10px;min-height:18px;"></p>
+    <button class="btn primary block" id="aj-guardar">Guardar</button>
+  `);
+  let signo = 1;
+  const destinoSel = modal.querySelector('#aj-destino');
+  const pintarSigno = () => {
+    modal.querySelector('#aj-sumar').className = 'btn' + (signo === 1 ? ' primary' : '');
+    modal.querySelector('#aj-restar').className = 'btn' + (signo === -1 ? ' danger' : '');
+  };
+  const calcular = () => {
+    const d = destinoAjuste(destinoSel.value);
+    if (!d) return null;
+    const actual = leerRuta(d.ruta) || 0;
+    const m = parseFloat(modal.querySelector('[name="monto"]').value);
+    const moneda = modal.querySelector('[name="moneda"]').value === 'USD' ? 'USD' : 'MXN';
+    const tcRaw = parseFloat(modal.querySelector('[name="tc"]').value);
+    const enDestino = m > 0 ? convertir(round2(m), moneda, d.moneda, tcRaw > 0 ? tcRaw : null) : null;
+    const nuevo = enDestino === null ? null : round2(actual + signo * enDestino);
+    return { d, actual, m, moneda, enDestino, nuevo };
+  };
+  const preview = () => {
+    const c = calcular();
+    if (!c) return;
+    modal.querySelector('#aj-actual').textContent = `${c.d.tipo === 'tarjeta' ? 'Debes hoy' : 'Saldo actual'}: ${fmtMon(c.actual, c.d.moneda)}`;
+    const p = modal.querySelector('#aj-preview');
+    if (!(c.m > 0)) { p.textContent = ''; return; }
+    if (c.enDestino === null) { p.innerHTML = '<span style="color:var(--red);">Falta el tipo de cambio para convertir.</span>'; return; }
+    const conv = c.moneda !== c.d.moneda ? ` (${fmtMon(c.enDestino, c.d.moneda)})` : '';
+    const neg = c.nuevo < 0 ? ' <span style="color:var(--red);">— quedaría negativo, se guardará en 0</span>' : '';
+    p.innerHTML = `${signo === 1 ? 'Sumar' : 'Restar'} ${fmtMon(round2(c.m), c.moneda)}${conv} → <b>${fmtMon(Math.max(0, c.nuevo), c.d.moneda)}</b>${neg}`;
+  };
+  bindCamposMonto(modal);
+  ['monto', 'moneda', 'tc'].forEach(n => modal.querySelector(`[name="${n}"]`).addEventListener('input', preview));
+  modal.querySelector('[name="moneda"]').addEventListener('change', preview);
+  destinoSel.addEventListener('change', () => {
+    // Al cambiar de destino, la moneda se pone en la de ese destino (se puede cambiar después).
+    const d = destinoAjuste(destinoSel.value);
+    if (d) { modal.querySelector('[name="moneda"]').value = d.moneda; modal.querySelector('[name="moneda"]').dispatchEvent(new Event('change')); }
+    preview();
+  });
+  modal.querySelectorAll('[data-signo]').forEach(b => b.addEventListener('click', () => { signo = Number(b.dataset.signo); pintarSigno(); preview(); }));
+  pintarSigno();
+  preview();
+  setTimeout(() => modal.querySelector('[name="monto"]').focus(), 50);
+
+  modal.querySelector('#aj-guardar').addEventListener('click', () => {
+    const c = calcular();
+    if (!c) { toast('Elige a qué cuenta o tarjeta'); return; }
+    if (!(c.m > 0)) { toast('Ingresa un monto'); return; }
+    if (c.enDestino === null) { toast('Falta el tipo de cambio'); return; }
+    const nuevo = Math.max(0, c.nuevo);
+    const nota = modal.querySelector('#aj-nota').value.trim();
+    const conv = c.moneda !== c.d.moneda ? ` (${fmtMon(c.enDestino, c.d.moneda)})` : '';
+    db.ref().update({ [pRoot(c.d.ruta)]: nuevo }).then(() => {
+      logMovimiento({ tipo: c.d.tipo === 'tarjeta' ? 'deuda' : 'rendimiento', refId: c.d.ref, nombre: c.d.nombre, campo: c.d.tipo === 'tarjeta' ? 'monto' : 'saldo',
+        valorAnterior: c.actual, valorNuevo: nuevo, nota: `Ajuste rápido: ${signo === 1 ? '+' : '−'}${fmtMon(round2(c.m), c.moneda)}${conv}${nota ? ' — ' + nota : ''}` });
+      toast(`${c.d.nombre}: ${fmtMon(nuevo, c.d.moneda)}`);
+      closeModal();
     });
   });
 }

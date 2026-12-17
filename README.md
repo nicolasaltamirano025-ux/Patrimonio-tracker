@@ -188,6 +188,13 @@ Pestaña **Gastos**: registra cada gasto con monto, en qué fue, categoría, tar
 - Las categorías se editan con el botón **Categorías**; renombrar una actualiza los gastos que ya la usan.
 - El día 1 de cada mes llega un correo con los gastos del mes anterior por categoría y tarjeta (si hubo gastos), más un análisis breve con IA si el asistente está activado.
 
+## Ajuste rápido (± sumar o restar)
+Para mover un saldo sin llenar formularios: botón **± Ajuste rápido** arriba de las pestañas, o **± Ajustar** en cada cuenta de inversión y cada tarjeta.
+- Eliges la cuenta (incluye cada subcuenta de Klar) o la tarjeta, **Sumar** o **Restar**, el monto y su moneda (USD o MXN; si no coincide con la del destino se convierte con el tipo de cambio del día). Nota opcional.
+- Muestra el saldo actual y cómo queda antes de guardar; nunca deja un saldo negativo (se queda en 0).
+- Solo mueve el saldo: no crea gastos. Cada ajuste queda en el Historial ("Ajuste rápido: +$2,000.00 — nota").
+- Las tarjetas con monto pendiente no se pueden ajustar (primero captura su saldo).
+
 ## Bloqueo con Face ID (solo en tu dispositivo)
 iOS no permite "Requerir Face ID" en páginas web guardadas en la pantalla de inicio, así que la app trae su propio bloqueo. Botón 🔓/🔒 junto a "Salir" → **Activar Face ID**: el iPhone guarda una passkey (WebAuthn) de este sitio y desde entonces:
 - Al abrir la app aparece una pantalla de bloqueo que pide Face ID (Touch ID o huella en otros dispositivos).
